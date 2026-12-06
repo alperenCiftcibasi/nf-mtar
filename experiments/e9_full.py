@@ -24,6 +24,9 @@ K1 ana ölçümü: anchored+cov − anchored farkı (pişmanlık ve kapsama), se
 - results/figures/e9_terms_<girdi>.png uzman vs seçilen modların terim şekilleri (girdi başına)
 - results/models/e9_full/<mod>_<λ>_r<tekrar>.json, results/models/nfmtar_main.json
 
+Kayıp terim sayısı (§5.23, 6. yorumlanabilirlik ölçütü) sonradan eklendi: --from-csv, reps tablosunda yoksa onu
+kayıtlı model dosyalarından (results/models/e9_full/*.json; B3 = uzman) çevrimdışı hesaplar, yeniden eğitim yapmaz.
+
 Kullanım: python experiments/e9_full.py [--workers 6] [--reps 3] [--epochs 150] [--patience 20]
           python experiments/e9_full.py --from-csv   (eğitmeden, kayıtlı e9_full_reps.csv'den tablolar ve şekiller)
 """
@@ -106,8 +109,27 @@ def run_one(task: tuple) -> dict:
 
 PRIMARY = ["test_regret", "test_spearman"]
 SECONDARY = ["test_near_best", "test_top1", "test_mse"]
-INTERP = ["coverage_min", "order_violations", "monotonicity_violation", "distinguishability_max", "dev_c", "dev_sigma",
-          "dev_y"]
+LOST = ["lost_terms", "lost_terms_x1", "lost_terms_x2", "lost_terms_x3", "lost_terms_x4", "lost_terms_x5"]
+INTERP = ["coverage_min", *LOST, "order_violations", "monotonicity_violation", "distinguishability_max", "dev_c",
+          "dev_sigma", "dev_y"]
+
+
+def add_lost_terms(raw: pd.DataFrame) -> pd.DataFrame:
+    """§5.23: kayıp terim sütunlarını kayıtlı modellerden hesapla (B3 = uzman); yeniden eğitim yok."""
+    from nfmtar.config import load_config
+    from nfmtar.engine.fuzzy import FuzzyParams, FuzzySpec
+    from nfmtar.engine.interpretability import lost_terms
+
+    spec = FuzzySpec.from_config(load_config())
+    rows = []
+    for _, r in raw.iterrows():
+        model = r["model"] if isinstance(r["model"], str) else ""
+        p = FuzzyParams.load_json(PROJECT_ROOT / model) if model else FuzzyParams.expert(spec)
+        rows.append(lost_terms(p))
+    out = raw.drop(columns=[c for c in LOST if c in raw.columns])
+    lost = pd.DataFrame(rows, index=raw.index)[LOST]
+    at = list(out.columns).index("coverage_min") + 1
+    return pd.concat([out.iloc[:, :at], lost, out.iloc[:, at:]], axis=1)
 
 
 def aggregate(raw: pd.DataFrame) -> pd.DataFrame:
@@ -132,7 +154,8 @@ def select(grid: pd.DataFrame) -> pd.DataFrame:
     return sel[cols]
 
 
-K1_METRICS = ["test_regret", "val_regret", "test_spearman", "test_near_best", "coverage_min", "monotonicity_violation"]
+K1_METRICS = ["test_regret", "val_regret", "test_spearman", "test_near_best", "coverage_min", "lost_terms",
+              "monotonicity_violation"]
 
 
 def k1_comparison(raw: pd.DataFrame, sel: pd.DataFrame) -> pd.DataFrame:
@@ -230,6 +253,9 @@ def main(argv: list[str] | None = None) -> int:
     TABLES.mkdir(parents=True, exist_ok=True)
     if args.from_csv:
         raw = pd.read_csv(TABLES / "e9_full_reps.csv")
+        if "lost_terms" not in raw.columns:                          # §5.23: sonradan eklenen ölçüt
+            raw = add_lost_terms(raw)
+            raw.to_csv(TABLES / "e9_full_reps.csv", index=False, float_format="%.5f")
     else:
         common = (args.epochs, args.patience, args.batch, args.max_train_rows, args.data)
         tasks = [(m, lam, r, *common) for m in ("anchored+cov", "anchored", "zero_l2") for lam in LAMBDAS
@@ -261,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     pd.set_option("display.width", 250)
     pd.set_option("display.max_columns", 50)
     print(grid[["condition", "lambda", "val_regret", "test_regret", "test_spearman", "test_near_best",
-                "coverage_min", "monotonicity_violation"]].to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+                "coverage_min", "lost_terms", "monotonicity_violation"]].to_string(index=False, float_format=lambda v: f"{v:.4f}"))
     print(sel.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
     print(k1[["comparison", "lambda_cov", "lambda_anchored", "test_regret_cov", "test_regret_anchored", "d_test_regret",
               "coverage_min_cov", "coverage_min_anchored", "d_coverage_min"]].to_string(

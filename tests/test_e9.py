@@ -93,6 +93,24 @@ def test_interpretability_expert_and_corrupted(spec):
     assert r1["order_violations"] == 1 and r1["monotonicity_violation"] > 0.5 and r1["dev_y"] > 0
 
 
+def test_lost_terms_expert_zero_and_pushed_out_center(spec):
+    """§5.23 kayıp terim sayısı: uzmanda her terim kendi merkezi çevresinde baskın (0); x3'ün VeryLow merkezi [0,1]
+    dışına itilince (−0,4) o terim hiçbir ızgara noktasında en yüksek üyeliği vermez (1). Komşu terim genişleyip boşluğu
+    kapatınca kapsama ≥ 0,5 kalabilir ama terim yine kayıptır (kapsamanın yakalamadığı durum)."""
+    p0 = FuzzyParams.expert(spec)
+    r0 = interpretability_report(spec, p0)
+    assert r0["lost_terms"] == 0 and all(r0[f"lost_terms_x{i}"] == 0 for i in range(1, 6))
+    bad = p0.copy()
+    bad.centers[2][0] = -0.4                              # x3 VeryLow [0,1] dışında
+    bad.sigmas[2][1] = 0.35                               # Low genişleyip 0'a kadar kapsıyor
+    r1 = interpretability_report(spec, bad)
+    assert r1["lost_terms_x3"] == 1 and r1["lost_terms"] == 1
+    assert r1["coverage_min"] >= 0.5
+    worse = bad.copy()
+    worse.centers[0][4] = 1.6                             # x1 VeryHigh da dışarı
+    assert interpretability_report(spec, worse)["lost_terms"] == 2
+
+
 def test_coverage_penalty_zero_when_covered_positive_when_narrowed(spec):
     """§5.22 menteşe kapsama cezası: uzman parametrelerinde (komşu terimler 0,5'te kesişir) ceza 0; σ'lar yarıya
     indirilince ara noktalarda max μ < 0,5 olur ve ceza > 0; σ küçüldükçe ceza artar."""

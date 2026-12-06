@@ -8,12 +8,18 @@ Bir FuzzyParams için (uzman parametreleri θ0 ile karşılaştırarak):
 - monotonicity_violation: tek girdide komşu terimle farklılaşan (diğer terimleri aynı) kural çiftlerinden y_k
   değişimi uzman yönüne (§5.14 "Yön": high_good -> artmalı, high_bad -> azalmalı) ters olanların oranı.
 - dev_c / dev_sigma / dev_y: uzmandan ortalama mutlak sapma |Δc|, |Δσ|, |Δy|.
+- lost_terms (§5.23, 6. ölçüt): [0,1] ızgarasında (1000 nokta) hiçbir noktada en yüksek üyeliği vermeyen (baskın
+  olmayan) terim sayısı; girdi başına (lost_terms_x1 … x5) ve toplam. Kapsama bunu yakalamaz: bir terim [0,1] dışına
+  kayıp komşusu genişleyerek boşluğu kapatırsa max μ ≥ 0,5 kalır ama terim dilsel olarak kullanılmaz olur.
+  Eşitlikte (aynı noktada iki terim aynı üyelik) argmax ilk terimi seçer; uzman parametrelerinde ızgara kesişim
+  noktalarına denk gelmediği için bu durum oluşmaz.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
+from nfmtar.engine.base import FEATURE_NAMES
 from nfmtar.engine.fuzzy import HIGH_GOOD, FuzzyParams, FuzzySpec, gaussian_mf
 
 GRID = np.linspace(0.0, 1.0, 1000)
@@ -63,12 +69,23 @@ def deviation(p: FuzzyParams, p0: FuzzyParams) -> dict[str, float]:
     }
 
 
+def lost_terms(p: FuzzyParams) -> dict[str, int]:
+    """§5.23 kayıp terim sayısı: [0,1] ızgarasında hiçbir noktada argmax_j μ_j(x) olmayan terimler; girdi başına ve toplam."""
+    out: dict[str, int] = {}
+    for name, c, s in zip(FEATURE_NAMES, p.centers, p.sigmas):
+        winners = gaussian_mf(GRID[:, None], c[None, :], s[None, :]).argmax(axis=1)
+        out[f"lost_terms_{name}"] = int(len(c) - len(np.unique(winners)))
+    out["lost_terms"] = int(sum(out.values()))
+    return out
+
+
 def interpretability_report(spec: FuzzySpec, p: FuzzyParams) -> dict[str, float]:
-    """§5.20 beş ölçüt (sapma üç bileşenli)."""
+    """§5.20 beş ölçüt (sapma üç bileşenli) ve §5.23 kayıp terim sayısı (girdi başına ve toplam)."""
     return {
         "order_violations": order_violations(p),
         "coverage_min": coverage_min(p),
         "distinguishability_max": distinguishability_max(p),
         "monotonicity_violation": monotonicity_violation(spec, p),
         **deviation(p, FuzzyParams.expert(spec)),
+        **lost_terms(p),
     }
