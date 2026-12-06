@@ -4,7 +4,7 @@ Bu dosya, projenin bağlamını ve alınmış bütün tasarım kararlarını iç
 Kod yazarken bu kararlara uy; bir karardan sapman gerekirse önce sor.
 "BEKLEMEDE" işaretli bölümler henüz netleşmedi; o kısımları uydurma, sor.
 
-Son güncelleme: 18 Kasım 2026 akşam (teşhis kararları, §5.22)
+Son güncelleme: 19 Kasım 2026 (tam E9 sonuçları, §5.23)
 
 ---
 
@@ -644,6 +644,33 @@ olası görünmüyor; öğrenme hedefi tanımlanmadan değerlendirilemez).
 - x2 tanımı değişti → B3 ve NF-MTAR'ın 18 Kasım öncesi sonuçları geliştirme sonucu sayılır; resmi sonuçlar seed 11+ ile.
 - Gelecek çalışma notu: grup bağlamı (adayın grup içindeki göreli değeri) R²'yi 0,38 → 0,49'a çıkarıyor; göreli
   girdiler bulanık motor için ayrı bir tasarım, bu projede uygulanmayacak.
+
+### 5.23 Tam E9 sonuçları ve kararlar (19 Kasım)
+**Sonuçlar** (test seed'leri 118–120; λ yalnızca doğrulama pişmanlığıyla seçildi; 3 tekrar):
+| Koşul | λ | Test pişmanlığı | Spearman | Kapsama | Sıra boz. | Monotonluk ihlali |
+|---|---|---|---|---|---|---|
+| B3 | — | 0,217 | 0,522 | 0,501 | 0 | %0 |
+| none | — | 0,197 ± 0,004 | 0,652 | 0,000 | 0,33 | %22,7 |
+| zero_l2 | 1e-3 | 0,207 ± 0,024 | 0,646 | 0,000 | 4,0 | %7,2 |
+| anchored | 1e-2 | 0,199 ± 0,009 | 0,625 | 0,060 | 0 | %1,0 |
+| anchored+cov (NF-MTAR ana) | 1e-3 | 0,194 ± 0,001 | 0,639 | 0,466 | 0 | %2,8 |
+- **K1 ana bulgu:** anchored+cov − anchored: Δ pişmanlık −0,005 ± 0,010 (gürültü içinde), Δ kapsama +0,405.
+  Aynı λ'da (1e-3…1e-1) Δ pişmanlık −0,004…+0,018. Kapsama koşulu neredeyse bedelsiz korunuyor.
+- **Öğrenme kazancı küçük:** B3'e göre test pişmanlığı −0,02, Spearman 0,52 → 0,64; yakın-en-iyi oranında kazanç yok
+  (§5.22 "uzman tavana yakın" bulgusunu doğruluyor).
+- **Kâhin duyarlılığı:** iki etiket grup içinde Spearman 0,94 ile benzer sıralıyor ama en iyi aday %65'te aynı.
+  Sabit ölçekli etiketle yeniden eğitimde none %13 kazanıyor, anchored+cov B3 düzeyinde kalıyor: uzmana bağlamak,
+  etiket uzmandan farklı bir şey istediğinde öğrenmeyi sınırlar (anchored'ın bedeli; raporda tartışılacak).
+  Dayanıklılık ufku H = 1800 s (veri koşu süresi; Claude Code varsayılanı, onaylandı).
+- **Doğrulama–test uyumu zayıf** (3 doğrulama seed'i): zero_l2 doğrulamada en iyi (0,165), testte kötü (0,207);
+  anchored λ = 3e-2 testte en iyi (0,161) ama seçilmedi. Önceden sabit kural korunur; raporda sınırlılık olarak yazılır.
+- **Kapsama ölçütünün zayıflığı:** anchored ve anchored+cov'da x3'ün VeryLow terimi [0,1] içinde fiilen kayboluyor,
+  boşluğu Low genişleyerek kapatıyor; kapsama bunu yakalamıyor. → 6. yorumlanabilirlik ölçütü eklenir:
+  **kayıp terim sayısı** = [0,1] ızgarasında hiçbir noktada en yüksek üyeliği vermeyen (baskın olmayan) terim sayısı.
+  Kayıtlı modellerden çevrimdışı hesaplanır (yeniden eğitim yok).
+- **x2 ölçeği:** yeni x2 değişiyor ama küçük (ort. 0,021, p95 0,077); sabit [0,1] normalizasyonunda çoğu VeryLow'a düşüyor.
+  KARAR: değiştirilmez (yeniden veri + yeniden eğitim ~4 saat; öğrenme kazancı zaten küçük). Sınırlılık ve gelecek
+  çalışma: veri temelli ölçek (ör. p99) ya da öğrenilen merkezlerin x2'yi veri aralığına taşıyıp taşımadığının analizi.
 
 ## 6. BEKLEMEDE
 
