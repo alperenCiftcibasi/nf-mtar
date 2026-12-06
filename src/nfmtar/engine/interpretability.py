@@ -12,7 +12,8 @@ Bir FuzzyParams için (uzman parametreleri θ0 ile karşılaştırarak):
   olmayan) terim sayısı; girdi başına (lost_terms_x1 … x5) ve toplam. Kapsama bunu yakalamaz: bir terim [0,1] dışına
   kayıp komşusu genişleyerek boşluğu kapatırsa max μ ≥ 0,5 kalır ama terim dilsel olarak kullanılmaz olur.
   Eşitlikte (aynı noktada iki terim aynı üyelik) argmax ilk terimi seçer; uzman parametrelerinde ızgara kesişim
-  noktalarına denk gelmediği için bu durum oluşmaz.
+  noktalarına denk gelmediği için bu durum oluşmaz. Terim bazında döküm için lost_term_indices ve
+  expert_dominance_interval (uzmanda terimin baskın olduğu aralık; experiments/analysis/e9_lost_terms.py).
 """
 
 from __future__ import annotations
@@ -69,12 +70,28 @@ def deviation(p: FuzzyParams, p0: FuzzyParams) -> dict[str, float]:
     }
 
 
+def dominant_terms(p: FuzzyParams) -> list[np.ndarray]:
+    """Girdi başına ızgaradaki her noktada en yüksek üyeliği veren terimin indeksi (argmax_j μ_j(x)), (1000,)."""
+    return [gaussian_mf(GRID[:, None], c[None, :], s[None, :]).argmax(axis=1) for c, s in zip(p.centers, p.sigmas)]
+
+
+def lost_term_indices(p: FuzzyParams) -> list[list[int]]:
+    """§5.23: girdi başına kayıp (hiçbir ızgara noktasında baskın olmayan) terimlerin indeksleri."""
+    return [[j for j in range(len(c)) if j not in set(w.tolist())] for c, w in zip(p.centers, dominant_terms(p))]
+
+
+def expert_dominance_interval(n_terms: int, j: int) -> tuple[float, float]:
+    """Uzman parametrelerinde (eşit aralıklı merkezler, eşit σ) terim j'nin baskın olduğu aralık: komşu merkezlerin
+    orta noktaları arası, [0,1]'e kırpılmış: [c_j − Δ/2, c_j + Δ/2] ∩ [0,1], Δ = 1/(n − 1). Eşit σ'lı Gauss'larda
+    argmax sınırı tam orta noktadır (üyelikler orada 0,5'te kesişir)."""
+    delta = 1.0 / (n_terms - 1)
+    c = j * delta
+    return max(0.0, c - delta / 2), min(1.0, c + delta / 2)
+
+
 def lost_terms(p: FuzzyParams) -> dict[str, int]:
     """§5.23 kayıp terim sayısı: [0,1] ızgarasında hiçbir noktada argmax_j μ_j(x) olmayan terimler; girdi başına ve toplam."""
-    out: dict[str, int] = {}
-    for name, c, s in zip(FEATURE_NAMES, p.centers, p.sigmas):
-        winners = gaussian_mf(GRID[:, None], c[None, :], s[None, :]).argmax(axis=1)
-        out[f"lost_terms_{name}"] = int(len(c) - len(np.unique(winners)))
+    out = {f"lost_terms_{name}": len(idx) for name, idx in zip(FEATURE_NAMES, lost_term_indices(p))}
     out["lost_terms"] = int(sum(out.values()))
     return out
 

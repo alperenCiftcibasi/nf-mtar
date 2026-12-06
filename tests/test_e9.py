@@ -7,7 +7,13 @@ import pytest
 
 from nfmtar.config import load_config
 from nfmtar.engine.fuzzy import FuzzyEngine, FuzzyParams, FuzzySpec
-from nfmtar.engine.interpretability import interpretability_report
+from nfmtar.engine.interpretability import (
+    GRID,
+    dominant_terms,
+    expert_dominance_interval,
+    interpretability_report,
+    lost_term_indices,
+)
 from nfmtar.engine.oracle import oracle_components, oracle_scores
 from nfmtar.engine.trainer import coverage_penalty, evaluate, train
 from nfmtar.network.radio import RadioModel
@@ -109,6 +115,23 @@ def test_lost_terms_expert_zero_and_pushed_out_center(spec):
     worse = bad.copy()
     worse.centers[0][4] = 1.6                             # x1 VeryHigh da dışarı
     assert interpretability_report(spec, worse)["lost_terms"] == 2
+    assert lost_term_indices(worse) == [[4], [], [0], [], []]
+
+
+def test_expert_dominance_intervals_match_expert_argmax(spec):
+    """§5.23 döküm: uzman terimi j'nin baskın aralığı komşu merkezlerin orta noktaları arası ([0,1]'e kırpılmış);
+    uzman parametrelerinde ızgaradaki her noktanın baskın terimi, o noktayı içeren aralığın terimidir."""
+    assert expert_dominance_interval(5, 0) == pytest.approx((0.0, 0.125))
+    assert expert_dominance_interval(5, 2) == pytest.approx((0.375, 0.625))
+    assert expert_dominance_interval(5, 4) == pytest.approx((0.875, 1.0))
+    assert expert_dominance_interval(2, 1) == pytest.approx((0.5, 1.0))
+    assert expert_dominance_interval(3, 1) == pytest.approx((0.25, 0.75))
+    p0 = FuzzyParams.expert(spec)
+    for n, winners in zip(spec.n_terms, dominant_terms(p0)):
+        for j in range(n):
+            lo, hi = expert_dominance_interval(n, j)
+            assert ((GRID[winners == j] >= lo - 1e-12) & (GRID[winners == j] <= hi + 1e-12)).all()
+    assert lost_term_indices(p0) == [[], [], [], [], []]
 
 
 def test_coverage_penalty_zero_when_covered_positive_when_narrowed(spec):
