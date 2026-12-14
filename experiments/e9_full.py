@@ -216,7 +216,9 @@ def plots(grid: pd.DataFrame, sel: pd.DataFrame, best_models: dict[str, Path]) -
                    edgecolor="black" if chosen else "none", zorder=3 if chosen else 2)
         if chosen:
             label = r["condition"] if r["condition"] in ("B3", "none") else f"{r['condition']} λ={r['lambda']:g}"
-            ax.annotate(label, (x, r["test_regret"]), fontsize=7, xytext=(5, 4), textcoords="offset points")
+            # the anchored+cov point lies just below the bounds point: put its label below so the two do not overlap
+            offset = (5, -10) if r["condition"] == "anchored+cov" else (5, 4)
+            ax.annotate(label, (x, r["test_regret"]), fontsize=7, xytext=offset, textcoords="offset points")
     for m, c in colors.items():
         ax.scatter([], [], color=c, label=m)
     ax.set_xscale("symlog", linthresh=0.01)
