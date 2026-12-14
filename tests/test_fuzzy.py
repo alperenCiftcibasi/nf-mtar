@@ -22,6 +22,7 @@ from nfmtar.engine.fuzzy import (
     FuzzyEngine,
     FuzzyParams,
     FuzzySpec,
+    dont_care_input,
     extract_features,
     full_rule_table,
     gaussian_mf,
@@ -377,3 +378,27 @@ def test_predict_f_chunked_matches_evaluate_batch():
     X = np.random.default_rng(3).random((2501, 5))
     assert np.allclose(eng.predict_f(X, chunk_size=400), eng.evaluate_batch(X).f, rtol=0, atol=1e-12)
     assert eng.predict_f(np.zeros((0, 5))).shape == (0,)
+
+
+def test_dont_care_input_ablation():
+    """K3 (§5.20): girdi i "don't care" -> skor x_i'den bağımsız; sonuç, o girdinin bütün üyelikleri 1 olan (σ_i = ∞)
+    elle hesapla aynı; diğer girdiler etkili kalır; özgün parametreler değişmez."""
+    spec = FuzzySpec.from_config(load_config())
+    p0 = FuzzyParams.expert(spec)
+    rng = np.random.default_rng(5)
+    X = rng.random((200, 5))
+    for i in range(5):
+        eng = FuzzyEngine(spec, dont_care_input(p0, i))
+        X2 = X.copy()
+        X2[:, i] = rng.random(200)
+        f = eng.evaluate_batch(X).f
+        assert np.allclose(f, eng.evaluate_batch(X2).f, rtol=0, atol=1e-12)
+        mu = FuzzyEngine(spec, p0).memberships(X)
+        mu[i] = np.ones_like(mu[i])
+        w = np.prod([mu[j][:, p0.table[:, j]] for j in range(5)], axis=0)
+        assert np.allclose(f, (w * p0.y).sum(1) / w.sum(1), rtol=0, atol=1e-12)
+        j = (i + 1) % 5
+        X3 = X.copy()
+        X3[:, j] = 1.0 - X3[:, j]
+        assert not np.allclose(f, eng.evaluate_batch(X3).f)
+    assert (p0.table != DONT_CARE).all()

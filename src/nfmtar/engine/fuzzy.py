@@ -218,6 +218,18 @@ def prune_rules(table: np.ndarray, y: np.ndarray, n_terms: Sequence[int], tol: f
     return np.array([r[0] for r in rules], dtype=np.int64), np.array([r[1] for r in rules], dtype=float)
 
 
+def dont_care_input(params: "FuzzyParams", i: int) -> "FuzzyParams":
+    """K3 girdi ablasyonu (§5.20): girdi i bütün kurallarda "don't care" (o girdinin bütün üyelikleri 1).
+
+    Kural tablosunun i sütunu DONT_CARE yapılır; çıkarım bu sütunda log μ = 0 alır (log_firing_strengths). Kurallar
+    birleştirilmez: yalnızca i'de farklılaşan kuralların ağırlıkları eşitlenir, f = Σ w_k y_k / Σ w_k onların y'lerinin
+    (diğer girdilerin ağırlıklarıyla) ortalamasına iner; skor x_i'den bağımsız olur. c, σ, y değişmez.
+    """
+    p = params.copy()
+    p.table[:, i] = DONT_CARE
+    return p
+
+
 # --------------------------------------------------------------------------- #
 # Çıkarım (§5.14 Denk. 11, 12, 13a, 13b)
 # --------------------------------------------------------------------------- #
