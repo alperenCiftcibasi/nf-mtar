@@ -215,6 +215,32 @@ def test_anchored_cov_bounds_keeps_end_centers_fixed_and_order(spec):
     assert max(np.abs(c - c0).max() for c, c0 in zip(res.params.centers, p0.centers)) > 1e-3
 
 
+def test_consequent_only_keeps_premises_exactly_expert(spec):
+    """§5.25 consequent-only: eğitim sonrası c ve σ uzmanla BİREBİR aynı (np.array_equal), yalnızca y_k değişir;
+    optimizer'ın gördüğü tek parametre u; başlangıçta serbest modelle aynı çıktı; MF ölçütleri uzman değerinde."""
+    import torch
+
+    from nfmtar.engine.fuzzy_torch import TorchFuzzyEngine
+
+    frozen = TorchFuzzyEngine(spec, freeze_premises=True)
+    assert [n for n, _ in frozen.named_parameters()] == ["u"]
+    X0 = torch.as_tensor(np.random.default_rng(1).random((64, 5)))
+    assert torch.allclose(TorchFuzzyEngine(spec)(X0)["f"], frozen(X0)["f"], rtol=0, atol=1e-12)
+    rng = np.random.default_rng(0)
+    X = rng.random((3000, 5))
+    X[:, 1] = rng.beta(0.3, 8.0, 3000)
+    y = 0.1 + 0.9 * (np.sin(60 * X[:, 1]) > 0)                         # MF'leri oynatmaya zorlayan keskin hedef
+    res = train(spec, X[:2400], y[:2400], X[2400:], y[2400:], reg_mode="consequent-only", lam=1e-3,
+                max_epochs=30, patience=30, batch_size=512, seed=0)
+    p0 = FuzzyParams.expert(spec)
+    for c, c0, s, s0 in zip(res.params.centers, p0.centers, res.params.sigmas, p0.sigmas):
+        assert np.array_equal(c, c0) and np.array_equal(s, s0)
+    assert np.abs(res.params.y - p0.y).max() > 1e-3
+    r = interpretability_report(spec, res.params)
+    assert r["dev_c"] == 0.0 and r["dev_sigma"] == 0.0
+    assert r["lost_terms"] == 0 and r["dominance_agreement"] == 1.0
+
+
 def test_evaluate_near_best_ratio_hand_example():
     """§5.22 yakın-en-iyi oranı: seçilenin kâhin skoru ≥ en iyi − 0,05. Grup 1: en iyi 1,0, seçilen 0,97 -> top-1 0,
     yakın-en-iyi 1, pişmanlık 0,03; grup 2: seçilen 0,5 (en iyi 0,9) -> 0, 0, 0,4; grup 3: tam isabet -> 1, 1, 0."""

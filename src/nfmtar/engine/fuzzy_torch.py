@@ -13,6 +13,9 @@ Uygulanan kararlar:
   (0,1) içinde kesin sıralı: girdi başına n − 1 aralık logit'i v, aralıklar g = softmax(v) (toplamı 1),
   c_j = Σ_{k<j} g_k. Uzman başlangıcı (eşit aralık) v = 0'a karşılık gelir; ters dönüşüm v = log g (softmax
   kaydırmaya duyarsız). 2 terimli girdide serbest merkez kalmaz (c = [0, 1]).
+- `freeze_premises=True` (§5.25, consequent-only): c ve σ öğrenilmez; başlangıç değerleri (uzman) olduğu gibi buffer
+  olarak saklanır (softplus ters dönüşümü yok, to_params birebir aynı değerleri döndürür). Öğrenilen tek parametre u
+  (y_k). bounded_centers ile birlikte kullanılamaz.
 - Eğitim döngüsü, kayıp (çapalı L2) ve optimizasyon BURADA YOK: engine/trainer.py (M8).
 """
 
@@ -62,14 +65,22 @@ class TorchFuzzyEngine(nn.Module):
     """Öğrenilebilir bulanık motor (§5.16): parametreler girdi başına c_i, s_i ve kural başına u_k."""
 
     def __init__(self, spec: FuzzySpec, params: FuzzyParams | None = None, sigma_min: float = 1e-3,
-                 dtype: torch.dtype = torch.float64, bounded_centers: bool = False) -> None:
+                 dtype: torch.dtype = torch.float64, bounded_centers: bool = False,
+                 freeze_premises: bool = False) -> None:
         super().__init__()
         params = params or FuzzyParams.expert(spec)
         self.spec = spec
         self.sigma_min = float(sigma_min)
         self.y_min, self.y_span = spec.y_min, spec.y_span
         self.bounded_centers = bool(bounded_centers)
-        if self.bounded_centers:
+        self.freeze_premises = bool(freeze_premises)
+        if self.bounded_centers and self.freeze_premises:
+            raise ValueError("bounded_centers ve freeze_premises birlikte kullanılamaz")
+        if self.freeze_premises:                                                  # §5.25 consequent-only
+            for i, (c, s) in enumerate(zip(params.centers, params.sigmas)):
+                self.register_buffer(f"c_fixed_{i}", torch.as_tensor(c, dtype=dtype).clone())
+                self.register_buffer(f"sigma_fixed_{i}", torch.as_tensor(s, dtype=dtype).clone())
+        elif self.bounded_centers:
             gaps = []
             for c in params.centers:
                 c = torch.as_tensor(c, dtype=dtype)
@@ -80,10 +91,11 @@ class TorchFuzzyEngine(nn.Module):
         else:
             self.centers = nn.ParameterList([nn.Parameter(torch.as_tensor(c, dtype=dtype).clone())
                                              for c in params.centers])
-        if any((s <= sigma_min).any() for s in params.sigmas):
-            raise ValueError(f"σ > σ_min = {sigma_min} olmalı (σ = softplus(s) + σ_min)")
-        self.s = nn.ParameterList([nn.Parameter(inverse_softplus(torch.as_tensor(sg, dtype=dtype) - sigma_min))
-                                   for sg in params.sigmas])
+        if not self.freeze_premises:
+            if any((s <= sigma_min).any() for s in params.sigmas):
+                raise ValueError(f"σ > σ_min = {sigma_min} olmalı (σ = softplus(s) + σ_min)")
+            self.s = nn.ParameterList([nn.Parameter(inverse_softplus(torch.as_tensor(sg, dtype=dtype) - sigma_min))
+                                       for sg in params.sigmas])
         p = ((torch.as_tensor(params.y, dtype=dtype) - self.y_min) / self.y_span).clamp(_Y_EPS, 1.0 - _Y_EPS)
         self.u = nn.Parameter(torch.logit(p))
         table = torch.as_tensor(params.table, dtype=torch.long)
@@ -96,7 +108,10 @@ class TorchFuzzyEngine(nn.Module):
         return cls(FuzzySpec.from_config(cfg), params, sigma_min=float(cfg.training["sigma_min"]))
 
     def center_values(self) -> list[torch.Tensor]:
-        """Girdi başına merkezler: serbest modda parametrelerin kendisi; sınırlı modda c = [0, cumsum(softmax(v))] (§5.24)."""
+        """Girdi başına merkezler: serbest modda parametrelerin kendisi; sınırlı modda c = [0, cumsum(softmax(v))] (§5.24);
+        dondurulmuş modda sabit buffer'lar (§5.25)."""
+        if self.freeze_premises:
+            return [getattr(self, f"c_fixed_{i}") for i in range(len(self.spec.n_terms))]
         if not self.bounded_centers:
             return list(self.centers)
         out = []
@@ -106,7 +121,9 @@ class TorchFuzzyEngine(nn.Module):
         return out
 
     def sigmas(self) -> list[torch.Tensor]:
-        """σ = softplus(s) + σ_min (§5.16)."""
+        """σ = softplus(s) + σ_min (§5.16); dondurulmuş modda sabit buffer'lar (§5.25)."""
+        if self.freeze_premises:
+            return [getattr(self, f"sigma_fixed_{i}") for i in range(len(self.spec.n_terms))]
         return [F.softplus(s) + self.sigma_min for s in self.s]
 
     def consequents(self) -> torch.Tensor:

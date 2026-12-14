@@ -34,6 +34,11 @@ e9_full_reps.csv'ye eklenir, grid / selected / K1 tabloları ve şekiller bütü
 aynı (doğrulama pişmanlığı). NF-MTAR ana modeli DEĞİŞMEZ: yalnızca anchored+cov'dan alınır (o modun tekrarları
 değişmediği için aynı dosya). Ek K1 tablosu: e9_full_k1_bounds_vs_cov.csv (anchored+cov+bounds − anchored+cov).
 
+consequent-only (§5.25): c ve σ uzman değerlerinde sabit, yalnızca y_k öğrenilir (anchored L2); λ ∈ {1e-3, 1e-2,
+1e-1}, 3 tekrar, aynı veri ve seçim kuralı (--modes consequent-only --append). MF ölçütleri tanım gereği uzman
+değerinde; terim şekli çizimlerine girmez. Ek tablo: e9_full_k1_conseq_vs_anchored.csv (consequent-only − anchored):
+öğrenme kazancının ne kadarının sonuçlardan, ne kadarının üyelik fonksiyonlarından geldiği.
+
 Kullanım: python experiments/e9_full.py [--workers 6] [--reps 3] [--epochs 150] [--patience 20]
           python experiments/e9_full.py --modes anchored+cov+bounds --append --workers 5
           python experiments/e9_full.py --from-csv   (eğitmeden, kayıtlı e9_full_reps.csv'den tablolar ve şekiller)
@@ -57,9 +62,11 @@ DATA = PROJECT_ROOT / "data" / "e9_rich.npz"
 TABLES = PROJECT_ROOT / "results" / "tables"
 FIGS = PROJECT_ROOT / "results" / "figures"
 MODELS = PROJECT_ROOT / "results" / "models"
-MODES = ("none", "zero_l2", "anchored", "anchored+cov", "anchored+cov+bounds")
-LAMBDA_MODES = ("anchored+cov", "anchored", "zero_l2", "anchored+cov+bounds")   # λ ızgarası olan modlar
+MODES = ("none", "zero_l2", "anchored", "anchored+cov", "anchored+cov+bounds", "consequent-only")
+LAMBDA_MODES = ("anchored+cov", "anchored", "zero_l2", "anchored+cov+bounds", "consequent-only")  # λ ızgaralı modlar
 LAMBDAS = (1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
+MODE_LAMBDAS = {"consequent-only": (1e-3, 1e-2, 1e-1)}                  # §5.25; diğer modlar LAMBDAS
+FIXED_MF_MODES = ("consequent-only",)                                   # MF'ler uzmanla aynı: terim şekli çizilmez
 EVAL_CHUNK = 5_000
 
 
@@ -179,7 +186,7 @@ def k1_comparison(raw: pd.DataFrame, sel: pd.DataFrame, mode_a: str = "anchored+
     """K1 ana ölçümü (§5.20, §5.22): anchored+cov ile anchored yan yana, fark = anchored+cov − anchored.
 
     İlk satır: her mod KENDİ seçilen λ'sında (doğrulama pişmanlığıyla seçilmiş; test sonuçları seçime girmez).
-    Sonraki satırlar: aynı λ'da eşleştirilmiş karşılaştırma (λ ızgarası boyunca). Tekrarlar tekrar indeksiyle
+    Sonraki satırlar: aynı λ'da eşleştirilmiş karşılaştırma (iki modda da bulunan λ'lar). Tekrarlar tekrar indeksiyle
     eşleştirilir (aynı başlangıç seed'i, aynı veri); d_<ölçüt>_std eşleştirilmiş farkların std'si.
     """
     sa, sb = ("cov", "anchored") if (mode_a, mode_b) == ("anchored+cov", "anchored") else ("a", "b")
@@ -198,7 +205,9 @@ def k1_comparison(raw: pd.DataFrame, sel: pd.DataFrame, mode_a: str = "anchored+
 
     lam = {m: float(sel.loc[sel["condition"] == m, "lambda"].iloc[0]) for m in (mode_a, mode_b)}
     rows = [paired(lam[mode_a], lam[mode_b], "selected_lambda_each")]
-    rows += [paired(l, l, "same_lambda") for l in LAMBDAS]
+    common = [l for l in LAMBDAS if all(np.isclose(raw.loc[raw["condition"] == m, "lambda"], l).any()
+                                        for m in (mode_a, mode_b))]
+    rows += [paired(l, l, "same_lambda") for l in common]
     return pd.DataFrame(rows)
 
 
@@ -213,7 +222,7 @@ def plots(grid: pd.DataFrame, sel: pd.DataFrame, best_models: dict[str, Path]) -
     from nfmtar.engine.fuzzy import TERM_LABELS, FuzzyParams, FuzzySpec, gaussian_mf
 
     colors = {"B3": "#9e9e9e", "none": "#55a868", "zero_l2": "#c44e52", "anchored": "#4c72b0",
-              "anchored+cov": "#8172b2", "anchored+cov+bounds": "#dd8452"}
+              "anchored+cov": "#8172b2", "anchored+cov+bounds": "#dd8452", "consequent-only": "#937860"}
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for _, r in grid.iterrows():
         x = r["monotonicity_violation"] + r["order_violations"]
@@ -241,7 +250,8 @@ def plots(grid: pd.DataFrame, sel: pd.DataFrame, best_models: dict[str, Path]) -
     spec = FuzzySpec.from_config(load_config())
     params = {"B3 (expert)": FuzzyParams.expert(spec)}
     for mode, path in best_models.items():
-        params[f"{mode}"] = FuzzyParams.load_json(path)
+        if mode not in FIXED_MF_MODES:
+            params[f"{mode}"] = FuzzyParams.load_json(path)
     xs = np.linspace(0, 1, 400)
     for i, name in enumerate(FEATURE_NAMES):
         fig, axes = plt.subplots(1, len(params), figsize=(3.2 * len(params), 2.8), sharey=True)
@@ -285,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         common = (args.epochs, args.patience, args.batch, args.max_train_rows, args.data)
         modes = args.modes or [*MODES, "B3"]
-        tasks = [(m, lam, r, *common) for m in LAMBDA_MODES if m in modes for lam in LAMBDAS
+        tasks = [(m, lam, r, *common) for m in LAMBDA_MODES if m in modes for lam in MODE_LAMBDAS.get(m, LAMBDAS)
                  for r in range(args.reps)]
         tasks += [("none", 0.0, r, *common) for r in range(args.reps) if "none" in modes]
         tasks += [("B3", 0.0, 0, *common)] if "B3" in modes else []
@@ -312,6 +322,12 @@ def main(argv: list[str] | None = None) -> int:
         print(k1b[["comparison", "lambda_a", "lambda_b", "test_regret_a", "test_regret_b", "d_test_regret",
                    "d_test_regret_std", "lost_terms_a", "lost_terms_b", "coverage_min_a", "coverage_min_b"]].to_string(
             index=False, float_format=lambda v: f"{v:.4f}"))
+    if (raw["condition"] == "consequent-only").any():                     # §5.25: kazancın MF'lerden gelen payı
+        k1c = k1_comparison(raw, sel, "consequent-only", "anchored")
+        k1c.to_csv(TABLES / "e9_full_k1_conseq_vs_anchored.csv", index=False, float_format="%.5f")
+        print(k1c[["comparison", "lambda_a", "lambda_b", "test_regret_a", "test_regret_b", "d_test_regret",
+                   "d_test_regret_std", "test_spearman_a", "test_spearman_b", "monotonicity_violation_a",
+                   "monotonicity_violation_b"]].to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
     # NF-MTAR ana modeli (§5.22, önceden sabit kural): YALNIZCA anchored+cov içinden; λ ve tekrar doğrulama
     # pişmanlığıyla seçilir, test sütunları seçime girmez. anchored daha iyi çıksa da kural değişmez.

@@ -12,6 +12,9 @@
               c_{n−1} = 1), iç merkezler (0,1) içinde sıralı (§5.24; TorchFuzzyEngine bounded_centers, softmax
               aralıkları). Kayıp terimini (§5.23) önlemek için: uç terim aralığın dışına kayıp dar bir kenar
               fonksiyonuna dönüşemez. Ek parametre yok.
+    consequent-only (§5.25): c ve σ uzman değerlerinde sabit (TorchFuzzyEngine freeze_premises), yalnızca y_k
+              öğrenilir; kayıp anchored ile aynı (c, σ terimleri tanım gereği 0, ceza fiilen yalnızca y üzerinde).
+              Soru: öğrenme kazancının ne kadarı sonuçlardan, ne kadarı üyelik fonksiyonlarından geliyor.
   (θ doğal parametreler c, σ, y üzerinden; ham s, u üzerinden değil.)
 - Optimizasyon: tam yığın; Adam (lr 0,01; E9-lite süre kısıtı nedeniyle, §5.16'daki SGD-momentum yerine — config'e bağlı
   değil, fonksiyon argümanı) veya SGD momentum 0,9 (η = 0,01·exp(−epoch/500)); en çok max_epochs; doğrulama MSE'si
@@ -33,8 +36,8 @@ from scipy.stats import spearmanr
 from nfmtar.engine.fuzzy import FuzzyParams, FuzzySpec
 from nfmtar.engine.fuzzy_torch import TorchFuzzyEngine
 
-REG_MODES = ("anchored", "zero_l2", "none", "anchored+cov", "anchored+cov+bounds")
-ANCHORED_MODES = ("anchored", "anchored+cov", "anchored+cov+bounds")
+REG_MODES = ("anchored", "zero_l2", "none", "anchored+cov", "anchored+cov+bounds", "consequent-only")
+ANCHORED_MODES = ("anchored", "anchored+cov", "anchored+cov+bounds", "consequent-only")
 COVERAGE_MODES = ("anchored+cov", "anchored+cov+bounds")
 
 
@@ -76,7 +79,8 @@ def train(spec: FuzzySpec, X_tr, y_tr, X_val, y_val, reg_mode: str = "anchored",
     if reg_mode not in REG_MODES:
         raise ValueError(f"reg_mode {reg_mode!r}: {REG_MODES}")
     torch.manual_seed(seed)
-    model = TorchFuzzyEngine(spec, sigma_min=sigma_min, bounded_centers=reg_mode.endswith("+bounds"))
+    model = TorchFuzzyEngine(spec, sigma_min=sigma_min, bounded_centers=reg_mode.endswith("+bounds"),
+                             freeze_premises=reg_mode == "consequent-only")
     theta0 = [t.detach().clone() for t in _theta(model)]
     Xt, yt = torch.as_tensor(X_tr, dtype=torch.float64), torch.as_tensor(y_tr, dtype=torch.float64)
     Xv, yv = torch.as_tensor(X_val, dtype=torch.float64), torch.as_tensor(y_val, dtype=torch.float64)
