@@ -8,6 +8,10 @@
     anchored+cov: anchored + menteşe kapsama cezası (§5.22, ε-tamlık):
               L_cov = γ_cov · Σ_girdi mean_{x∈ızgara} max(0, ε − max_j μ_j(x))²  (ε = 0,5; ızgara 201 nokta; γ_cov = 1)
               Kapsama koşulu sağlanınca (her x'te en az bir terim ≥ ε) ceza 0; σ daralıp boşluk açılınca pozitif.
+    anchored+cov+bounds: anchored+cov, ayrıca uç terim merkezleri tanım aralığının uçlarına sabit (c_0 = 0,
+              c_{n−1} = 1), iç merkezler (0,1) içinde sıralı (§5.24; TorchFuzzyEngine bounded_centers, softmax
+              aralıkları). Kayıp terimini (§5.23) önlemek için: uç terim aralığın dışına kayıp dar bir kenar
+              fonksiyonuna dönüşemez. Ek parametre yok.
   (θ doğal parametreler c, σ, y üzerinden; ham s, u üzerinden değil.)
 - Optimizasyon: tam yığın; Adam (lr 0,01; E9-lite süre kısıtı nedeniyle, §5.16'daki SGD-momentum yerine — config'e bağlı
   değil, fonksiyon argümanı) veya SGD momentum 0,9 (η = 0,01·exp(−epoch/500)); en çok max_epochs; doğrulama MSE'si
@@ -29,7 +33,9 @@ from scipy.stats import spearmanr
 from nfmtar.engine.fuzzy import FuzzyParams, FuzzySpec
 from nfmtar.engine.fuzzy_torch import TorchFuzzyEngine
 
-REG_MODES = ("anchored", "zero_l2", "none", "anchored+cov")
+REG_MODES = ("anchored", "zero_l2", "none", "anchored+cov", "anchored+cov+bounds")
+ANCHORED_MODES = ("anchored", "anchored+cov", "anchored+cov+bounds")
+COVERAGE_MODES = ("anchored+cov", "anchored+cov+bounds")
 
 
 @dataclass
@@ -41,7 +47,7 @@ class TrainResult:
 
 
 def _theta(model: TorchFuzzyEngine) -> list[torch.Tensor]:
-    return [*model.centers, *model.sigmas(), model.consequents()]
+    return [*model.center_values(), *model.sigmas(), model.consequents()]
 
 
 def coverage_penalty(centers, sigmas, eps: float = 0.5, grid_points: int = 201) -> torch.Tensor:
@@ -70,7 +76,7 @@ def train(spec: FuzzySpec, X_tr, y_tr, X_val, y_val, reg_mode: str = "anchored",
     if reg_mode not in REG_MODES:
         raise ValueError(f"reg_mode {reg_mode!r}: {REG_MODES}")
     torch.manual_seed(seed)
-    model = TorchFuzzyEngine(spec, sigma_min=sigma_min)
+    model = TorchFuzzyEngine(spec, sigma_min=sigma_min, bounded_centers=reg_mode.endswith("+bounds"))
     theta0 = [t.detach().clone() for t in _theta(model)]
     Xt, yt = torch.as_tensor(X_tr, dtype=torch.float64), torch.as_tensor(y_tr, dtype=torch.float64)
     Xv, yv = torch.as_tensor(X_val, dtype=torch.float64), torch.as_tensor(y_val, dtype=torch.float64)
@@ -93,10 +99,10 @@ def train(spec: FuzzySpec, X_tr, y_tr, X_val, y_val, reg_mode: str = "anchored",
             opt.zero_grad()
             f = model(Xt[idx])["f"]
             loss = 0.5 * torch.mean((yt[idx] - f) ** 2)
-            if reg_mode in ("anchored", "anchored+cov"):
+            if reg_mode in ANCHORED_MODES:
                 loss = loss + 0.5 * lam * sum(((a - b) ** 2).sum() for a, b in zip(_theta(model), theta0))
-            if reg_mode == "anchored+cov":
-                loss = loss + gamma_cov * coverage_penalty(list(model.centers), model.sigmas(), cov_eps, cov_grid)
+            if reg_mode in COVERAGE_MODES:
+                loss = loss + gamma_cov * coverage_penalty(model.center_values(), model.sigmas(), cov_eps, cov_grid)
             elif reg_mode == "zero_l2":
                 loss = loss + 0.5 * lam * sum((a ** 2).sum() for a in _theta(model))
             loss.backward()

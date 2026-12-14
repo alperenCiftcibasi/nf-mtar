@@ -27,7 +27,14 @@ K1 ana ölçümü: anchored+cov − anchored farkı (pişmanlık ve kapsama), se
 Kayıp terim sayısı (§5.23, 6. yorumlanabilirlik ölçütü) sonradan eklendi: --from-csv, reps tablosunda yoksa onu
 kayıtlı model dosyalarından (results/models/e9_full/*.json; B3 = uzman) çevrimdışı hesaplar, yeniden eğitim yapmaz.
 
+anchored+cov+bounds (§5.24, K1 ablasyonu): anchored+cov + uç terim merkezleri 0 ve 1'e sabit, iç merkezler sıralı
+(trainer). Ağ deneylerinden sonra yalnızca bu mod eğitilir (--modes anchored+cov+bounds --append): yeni satırlar
+e9_full_reps.csv'ye eklenir, grid / selected / K1 tabloları ve şekiller bütün modlarla yeniden yazılır. Seçim kuralı
+aynı (doğrulama pişmanlığı). NF-MTAR ana modeli DEĞİŞMEZ: yalnızca anchored+cov'dan alınır (o modun tekrarları
+değişmediği için aynı dosya). Ek K1 tablosu: e9_full_k1_bounds_vs_cov.csv (anchored+cov+bounds − anchored+cov).
+
 Kullanım: python experiments/e9_full.py [--workers 6] [--reps 3] [--epochs 150] [--patience 20]
+          python experiments/e9_full.py --modes anchored+cov+bounds --append --workers 5
           python experiments/e9_full.py --from-csv   (eğitmeden, kayıtlı e9_full_reps.csv'den tablolar ve şekiller)
 """
 
@@ -49,7 +56,8 @@ DATA = PROJECT_ROOT / "data" / "e9_rich.npz"
 TABLES = PROJECT_ROOT / "results" / "tables"
 FIGS = PROJECT_ROOT / "results" / "figures"
 MODELS = PROJECT_ROOT / "results" / "models"
-MODES = ("none", "zero_l2", "anchored", "anchored+cov")
+MODES = ("none", "zero_l2", "anchored", "anchored+cov", "anchored+cov+bounds")
+LAMBDA_MODES = ("anchored+cov", "anchored", "zero_l2", "anchored+cov+bounds")   # λ ızgarası olan modlar
 LAMBDAS = (1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
 EVAL_CHUNK = 5_000
 
@@ -145,6 +153,8 @@ def select(grid: pd.DataFrame) -> pd.DataFrame:
     rows = [grid[grid["condition"] == "B3"]]
     for mode in MODES:
         sub = grid[grid["condition"] == mode]
+        if sub.empty:                                    # henüz eğitilmemiş mod (ör. §5.24 bounds, ağdan önce)
+            continue
         rows.append(sub.loc[[sub["val_regret"].idxmin()]])
     sel = pd.concat(rows, ignore_index=True)
     cols = ["condition", "lambda", "n_reps"]
@@ -158,26 +168,30 @@ K1_METRICS = ["test_regret", "val_regret", "test_spearman", "test_near_best", "c
               "monotonicity_violation"]
 
 
-def k1_comparison(raw: pd.DataFrame, sel: pd.DataFrame) -> pd.DataFrame:
+def k1_comparison(raw: pd.DataFrame, sel: pd.DataFrame, mode_a: str = "anchored+cov",
+                  mode_b: str = "anchored") -> pd.DataFrame:
     """K1 ana ölçümü (§5.20, §5.22): anchored+cov ile anchored yan yana, fark = anchored+cov − anchored.
 
     İlk satır: her mod KENDİ seçilen λ'sında (doğrulama pişmanlığıyla seçilmiş; test sonuçları seçime girmez).
     Sonraki satırlar: aynı λ'da eşleştirilmiş karşılaştırma (λ ızgarası boyunca). Tekrarlar tekrar indeksiyle
     eşleştirilir (aynı başlangıç seed'i, aynı veri); d_<ölçüt>_std eşleştirilmiş farkların std'si.
     """
+    sa, sb = ("cov", "anchored") if (mode_a, mode_b) == ("anchored+cov", "anchored") else ("a", "b")
+
     def paired(lam_cov: float, lam_anc: float, label: str) -> dict:
-        a = raw[(raw["condition"] == "anchored+cov") & np.isclose(raw["lambda"], lam_cov)].set_index("rep")
-        b = raw[(raw["condition"] == "anchored") & np.isclose(raw["lambda"], lam_anc)].set_index("rep")
+        a = raw[(raw["condition"] == mode_a) & np.isclose(raw["lambda"], lam_cov)].set_index("rep")
+        b = raw[(raw["condition"] == mode_b) & np.isclose(raw["lambda"], lam_anc)].set_index("rep")
         reps = a.index.intersection(b.index)
-        row = {"comparison": label, "lambda_cov": lam_cov, "lambda_anchored": lam_anc, "n_pairs": len(reps)}
+        row = {"comparison": label, "mode_a": mode_a, "mode_b": mode_b, f"lambda_{sa}": lam_cov,
+               f"lambda_{sb}": lam_anc, "n_pairs": len(reps)}
         for m in K1_METRICS:
             d = a.loc[reps, m] - b.loc[reps, m]
-            row.update({f"{m}_cov": a.loc[reps, m].mean(), f"{m}_anchored": b.loc[reps, m].mean(),
+            row.update({f"{m}_{sa}": a.loc[reps, m].mean(), f"{m}_{sb}": b.loc[reps, m].mean(),
                         f"d_{m}": d.mean(), f"d_{m}_std": d.std()})
         return row
 
-    lam = {m: float(sel.loc[sel["condition"] == m, "lambda"].iloc[0]) for m in ("anchored+cov", "anchored")}
-    rows = [paired(lam["anchored+cov"], lam["anchored"], "selected_lambda_each")]
+    lam = {m: float(sel.loc[sel["condition"] == m, "lambda"].iloc[0]) for m in (mode_a, mode_b)}
+    rows = [paired(lam[mode_a], lam[mode_b], "selected_lambda_each")]
     rows += [paired(l, l, "same_lambda") for l in LAMBDAS]
     return pd.DataFrame(rows)
 
@@ -193,7 +207,7 @@ def plots(grid: pd.DataFrame, sel: pd.DataFrame, best_models: dict[str, Path]) -
     from nfmtar.engine.fuzzy import TERM_LABELS, FuzzyParams, FuzzySpec, gaussian_mf
 
     colors = {"B3": "#9e9e9e", "none": "#55a868", "zero_l2": "#c44e52", "anchored": "#4c72b0",
-              "anchored+cov": "#8172b2"}
+              "anchored+cov": "#8172b2", "anchored+cov+bounds": "#dd8452"}
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for _, r in grid.iterrows():
         x = r["monotonicity_violation"] + r["order_violations"]
@@ -249,6 +263,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data", default=str(DATA))
     parser.add_argument("--from-csv", action="store_true",
                         help="eğitmeden, kayıtlı e9_full_reps.csv'den tabloları, seçimi ve şekilleri yeniden üret")
+    parser.add_argument("--modes", nargs="+", default=None, choices=[*MODES, "B3"],
+                        help="yalnızca bu modları eğit (varsayılan: hepsi + B3)")
+    parser.add_argument("--append", action="store_true",
+                        help="yeni tekrarları mevcut e9_full_reps.csv'ye ekle (aynı mod satırlarının yerine)")
     args = parser.parse_args(argv)
     TABLES.mkdir(parents=True, exist_ok=True)
     if args.from_csv:
@@ -258,11 +276,18 @@ def main(argv: list[str] | None = None) -> int:
             raw.to_csv(TABLES / "e9_full_reps.csv", index=False, float_format="%.5f")
     else:
         common = (args.epochs, args.patience, args.batch, args.max_train_rows, args.data)
-        tasks = [(m, lam, r, *common) for m in ("anchored+cov", "anchored", "zero_l2") for lam in LAMBDAS
+        modes = args.modes or [*MODES, "B3"]
+        tasks = [(m, lam, r, *common) for m in LAMBDA_MODES if m in modes for lam in LAMBDAS
                  for r in range(args.reps)]
-        tasks += [("none", 0.0, r, *common) for r in range(args.reps)] + [("B3", 0.0, 0, *common)]
+        tasks += [("none", 0.0, r, *common) for r in range(args.reps) if "none" in modes]
+        tasks += [("B3", 0.0, 0, *common)] if "B3" in modes else []
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             raw = pd.DataFrame(list(pool.map(run_one, tasks)))
+        if args.append:
+            old = pd.read_csv(TABLES / "e9_full_reps.csv")
+            if "lost_terms" not in old.columns:
+                old = add_lost_terms(old)
+            raw = pd.concat([old[~old["condition"].isin(modes)], raw[old.columns]], ignore_index=True)
         order = {m: i for i, m in enumerate(("B3", *MODES))}
         raw = raw.sort_values(["condition", "lambda", "rep"],
                               key=lambda s: s.map(order) if s.name == "condition" else s)
@@ -273,6 +298,12 @@ def main(argv: list[str] | None = None) -> int:
     sel.to_csv(TABLES / "e9_full_selected.csv", index=False, float_format="%.5f")
     k1 = k1_comparison(raw, sel)
     k1.to_csv(TABLES / "e9_full_k1_cov_vs_anchored.csv", index=False, float_format="%.5f")
+    if (raw["condition"] == "anchored+cov+bounds").any():                 # §5.24: uç merkez kısıtının bedeli
+        k1b = k1_comparison(raw, sel, "anchored+cov+bounds", "anchored+cov")
+        k1b.to_csv(TABLES / "e9_full_k1_bounds_vs_cov.csv", index=False, float_format="%.5f")
+        print(k1b[["comparison", "lambda_a", "lambda_b", "test_regret_a", "test_regret_b", "d_test_regret",
+                   "d_test_regret_std", "lost_terms_a", "lost_terms_b", "coverage_min_a", "coverage_min_b"]].to_string(
+            index=False, float_format=lambda v: f"{v:.4f}"))
 
     # NF-MTAR ana modeli (§5.22, önceden sabit kural): YALNIZCA anchored+cov içinden; λ ve tekrar doğrulama
     # pişmanlığıyla seçilir, test sütunları seçime girmez. anchored daha iyi çıksa da kural değişmez.

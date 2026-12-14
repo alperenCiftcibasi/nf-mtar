@@ -163,6 +163,31 @@ def test_anchored_cov_keeps_coverage_better_than_anchored(spec):
     assert cb > ca
 
 
+def test_anchored_cov_bounds_keeps_end_centers_fixed_and_order(spec):
+    """§5.24 anchored+cov+bounds: veri tanım aralığının ucuna yığılsa da (uç terimi dışarı itmeye zorlayan keskin
+    hedef) eğitim sonrası her girdide c_0 = 0 ve c_{n−1} = 1 tam, iç merkezler (0,1) içinde kesin artan; merkezler
+    yine öğreniliyor (iç merkez sapması > 0); başlangıçta serbest ve sınırlı model aynı çıktıyı verir."""
+    import torch
+
+    from nfmtar.engine.fuzzy_torch import TorchFuzzyEngine
+
+    X0 = torch.as_tensor(np.random.default_rng(1).random((64, 5)))
+    assert torch.allclose(TorchFuzzyEngine(spec)(X0)["f"], TorchFuzzyEngine(spec, bounded_centers=True)(X0)["f"],
+                          rtol=0, atol=1e-12)
+    rng = np.random.default_rng(0)
+    X = rng.random((3000, 5))
+    X[:, 1] = rng.beta(0.3, 8.0, 3000)                                 # x2 ucuna yığılmış (gerçek veri gibi)
+    y = 0.1 + 0.9 * (np.sin(60 * X[:, 1]) > 0)                         # x2'nin 0 yakınında ince ayrım istenir
+    res = train(spec, X[:2400], y[:2400], X[2400:], y[2400:], reg_mode="anchored+cov+bounds", lam=1e-3,
+                max_epochs=40, patience=40, batch_size=512, seed=0)
+    p0 = FuzzyParams.expert(spec)
+    for c, c0 in zip(res.params.centers, p0.centers):
+        assert c[0] == 0.0 and c[-1] == 1.0
+        assert (np.diff(c) > 0).all()
+    assert interpretability_report(spec, res.params)["order_violations"] == 0
+    assert max(np.abs(c - c0).max() for c, c0 in zip(res.params.centers, p0.centers)) > 1e-3
+
+
 def test_evaluate_near_best_ratio_hand_example():
     """§5.22 yakın-en-iyi oranı: seçilenin kâhin skoru ≥ en iyi − 0,05. Grup 1: en iyi 1,0, seçilen 0,97 -> top-1 0,
     yakın-en-iyi 1, pişmanlık 0,03; grup 2: seçilen 0,5 (en iyi 0,9) -> 0, 0, 0,4; grup 3: tam isabet -> 1, 1, 0."""

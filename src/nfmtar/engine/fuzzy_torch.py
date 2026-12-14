@@ -8,6 +8,11 @@ Uygulanan kararlar:
   (s = softplus⁻¹(σ − σ_min), u = logit((y − y_min)/y_span)); y = 1,0 olan kural (bütün girdiler en iyi terimde)
   logit'in sonsuz olmaması için (0,1) içine 1e-12 ile kırpılır (y hatası ≤ 1e-12).
 - Kural tablosu (don't care dahil) sabittir (buffer); öğrenilmez.
+- Merkezler iki biçimde (§5.24): `bounded_centers=False` (varsayılan) her merkez serbest bir parametre;
+  `bounded_centers=True` uç terim merkezleri tanım aralığının uçlarına sabit (c_0 = 0, c_{n−1} = 1), iç merkezler
+  (0,1) içinde kesin sıralı: girdi başına n − 1 aralık logit'i v, aralıklar g = softmax(v) (toplamı 1),
+  c_j = Σ_{k<j} g_k. Uzman başlangıcı (eşit aralık) v = 0'a karşılık gelir; ters dönüşüm v = log g (softmax
+  kaydırmaya duyarsız). 2 terimli girdide serbest merkez kalmaz (c = [0, 1]).
 - Eğitim döngüsü, kayıp (çapalı L2) ve optimizasyon BURADA YOK: engine/trainer.py (M8).
 """
 
@@ -57,13 +62,24 @@ class TorchFuzzyEngine(nn.Module):
     """Öğrenilebilir bulanık motor (§5.16): parametreler girdi başına c_i, s_i ve kural başına u_k."""
 
     def __init__(self, spec: FuzzySpec, params: FuzzyParams | None = None, sigma_min: float = 1e-3,
-                 dtype: torch.dtype = torch.float64) -> None:
+                 dtype: torch.dtype = torch.float64, bounded_centers: bool = False) -> None:
         super().__init__()
         params = params or FuzzyParams.expert(spec)
         self.spec = spec
         self.sigma_min = float(sigma_min)
         self.y_min, self.y_span = spec.y_min, spec.y_span
-        self.centers = nn.ParameterList([nn.Parameter(torch.as_tensor(c, dtype=dtype).clone()) for c in params.centers])
+        self.bounded_centers = bool(bounded_centers)
+        if self.bounded_centers:
+            gaps = []
+            for c in params.centers:
+                c = torch.as_tensor(c, dtype=dtype)
+                if abs(float(c[0])) > 1e-12 or abs(float(c[-1]) - 1.0) > 1e-12 or not bool((torch.diff(c) > 0).all()):
+                    raise ValueError("bounded_centers: başlangıç merkezleri 0'dan 1'e kesin artan olmalı (§5.24)")
+                gaps.append(nn.Parameter(torch.log(torch.diff(c))))                  # v = log g, softmax(v) = g
+            self.gap_logits = nn.ParameterList(gaps)
+        else:
+            self.centers = nn.ParameterList([nn.Parameter(torch.as_tensor(c, dtype=dtype).clone())
+                                             for c in params.centers])
         if any((s <= sigma_min).any() for s in params.sigmas):
             raise ValueError(f"σ > σ_min = {sigma_min} olmalı (σ = softplus(s) + σ_min)")
         self.s = nn.ParameterList([nn.Parameter(inverse_softplus(torch.as_tensor(sg, dtype=dtype) - sigma_min))
@@ -79,6 +95,16 @@ class TorchFuzzyEngine(nn.Module):
     def from_config(cls, cfg, params: FuzzyParams | None = None) -> "TorchFuzzyEngine":
         return cls(FuzzySpec.from_config(cfg), params, sigma_min=float(cfg.training["sigma_min"]))
 
+    def center_values(self) -> list[torch.Tensor]:
+        """Girdi başına merkezler: serbest modda parametrelerin kendisi; sınırlı modda c = [0, cumsum(softmax(v))] (§5.24)."""
+        if not self.bounded_centers:
+            return list(self.centers)
+        out = []
+        for v in self.gap_logits:
+            c = torch.cumsum(torch.softmax(v, dim=0), dim=0)
+            out.append(torch.cat([torch.zeros(1, dtype=v.dtype), c[:-1], torch.ones(1, dtype=v.dtype)]))
+        return out
+
     def sigmas(self) -> list[torch.Tensor]:
         """σ = softplus(s) + σ_min (§5.16)."""
         return [F.softplus(s) + self.sigma_min for s in self.s]
@@ -92,13 +118,14 @@ class TorchFuzzyEngine(nn.Module):
 
     def forward(self, X: torch.Tensor) -> dict[str, torch.Tensor]:
         X = torch.as_tensor(X, dtype=self.u.dtype)
-        return torch_infer(X, list(self.centers), self.sigmas(), self.consequents(), self.cols(), self.y_min, self.y_span)
+        return torch_infer(X, self.center_values(), self.sigmas(), self.consequents(), self.cols(), self.y_min,
+                           self.y_span)
 
     def to_params(self) -> FuzzyParams:
         """Eğitilmiş θ -> NumPy motorunun FuzzyParams'ı (results/models/<run_id>.json, §5.16)."""
         with torch.no_grad():
             return FuzzyParams(
-                centers=[c.detach().cpu().numpy().copy() for c in self.centers],
+                centers=[c.detach().cpu().numpy().copy() for c in self.center_values()],
                 sigmas=[s.detach().cpu().numpy().copy() for s in self.sigmas()],
                 y=self.consequents().detach().cpu().numpy().copy(),
                 table=self.table.cpu().numpy().copy(),
