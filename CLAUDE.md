@@ -4,7 +4,7 @@ Bu dosya, projenin bağlamını ve alınmış bütün tasarım kararlarını iç
 Kod yazarken bu kararlara uy; bir karardan sapman gerekirse önce sor.
 "BEKLEMEDE" işaretli bölümler henüz netleşmedi; o kısımları uydurma, sor.
 
-Son güncelleme: 19 Kasım 2026 (tam E9 sonuçları, §5.23)
+Son güncelleme: 14 Aralık 2026 (kayıp terim analizi, §5.24)
 
 ---
 
@@ -671,6 +671,24 @@ olası görünmüyor; öğrenme hedefi tanımlanmadan değerlendirilemez).
 - **x2 ölçeği:** yeni x2 değişiyor ama küçük (ort. 0,021, p95 0,077); sabit [0,1] normalizasyonunda çoğu VeryLow'a düşüyor.
   KARAR: değiştirilmez (yeniden veri + yeniden eğitim ~4 saat; öğrenme kazancı zaten küçük). Sınırlılık ve gelecek
   çalışma: veri temelli ölçek (ör. p99) ya da öğrenilen merkezlerin x2'yi veri aralığına taşıyıp taşımadığının analizi.
+
+### 5.24 Kayıp terim analizi ve kararlar (14 Aralık)
+**Bulgu (`e9_lost_terms.csv`):** kaybolan terimler verisi OLMAYAN değil, verisi EN YOĞUN olan sınır terimleri:
+x2 VeryLow (eğitim verisinin %97'si bu terimin bölgesinde), x3 VeryLow (%62), x4 High (%99), x5 High (%56).
+Bütün eğitilmiş koşullarda (none, zero_l2, anchored, anchored+cov) aynı örüntü: terimin merkezi [0,1] dışına
+kayıyor (x2/x3 VeryLow c ≈ −0,06…−0,32; x4/x5 High c ≈ 1,1…1,26), σ daralıyor, komşu terim genişleyip bölgeyi
+devralıyor (absorbed_share ~%86–100). Yorum: veri tanım aralığının ucuna yığıldığında model, sınır terimini aralığın
+dışına taşıyıp dar bir "kenar" fonksiyonu gibi kullanarak yoğun bölgede ince ayrım yapıyor; terim dilsel anlamını
+yitirip bir taban fonksiyonuna dönüşüyor. Anchored cezası küçük λ'da (1e-3, 1e-2) bu kaymayı (|Δc| ≈ 0,07–0,1)
+durdurmaya yetmiyor; kapsama cezası da yakalamıyor çünkü komşu terim kapsamayı sağlıyor.
+(Önceki tahmin — "verisi olmayan bölgelerdeki terimler kayboluyor" — YANLIŞTI; tersi çıktı.)
+**Karar:** K1'e bir koşul daha eklenir (ağ deneylerinden SONRA, çevrimdışı): **anchored+cov+bounds** — sınır
+terimlerinin merkezleri tanım aralığının uçlarına sabitlenir (ilk terim c = 0, son terim c = 1; iç merkezler
+[0,1]'e kırpılmış parametreleştirme, ör. sıralı ve sigmoid tabanlı). Yorumlanabilir bulanık modellemede yaygın
+"uç terimler aralığın uçlarında" kuralı. λ ∈ {1e-3, 3e-3, 1e-2, 3e-2, 1e-1} × 3 tekrar, aynı veri ve seçim kuralı.
+Beklenen: kayıp terim 0'a iner; bedeli pişmanlıkta ölçülür. NF-MTAR ana modeli DEĞİŞMEZ (anchored+cov, önceden
+sabit); yeni koşul K1 ablasyonudur. Raporda ifade: "kapsama ve sıra korunuyor; terim kaybı ayrı bir kısıt
+gerektiriyor; uç-merkez kısıtıyla bedeli şu kadar".
 
 ## 6. BEKLEMEDE
 
