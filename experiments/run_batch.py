@@ -8,11 +8,15 @@
 - Izgara: `--grid energy.initial_J=5,10,20,50` (birden çok --grid kartezyen çarpım). Sabit override'lar `--set`.
   Her satıra `variant` (ızgara anahtar=değer'leri) ve `grid_<anahtar>` sütunları eklenir.
 - Belirlenimcilik: koşu sonucu yalnızca (config, yöntem, seed)'e bağlıdır, süreç atamasına ve sırasına bağlı değildir.
+- Paket logu (§5.19, opsiyonel): `--packet-log-seeds 11 12 ...` verilen seed'lerin koşuları için paket logunu
+  `--packet-log-dir/<run_id>.<biçim>` olarak alt süreçte yazar (biçim `--packet-log-format`, varsayılan csv.gz;
+  parquet pyarrow yoksa csv.gz'ye düşer). Log, runs.csv satırından ÖNCE yazılır: satırı olan koşunun logu vardır.
 
 Kullanım:
     python experiments/run_batch.py --experiment m6_energy --methods B1 --loads 2.0 --n-seeds 5 \\
         --grid energy.initial_J=5,10,20,50 [--seeds 1 2 3] [--duration 600] [--relay-mode strict] \\
         [--set key=value ...] [--workers 8] [--out results/tables/runs.csv] [--dry-run]
+        [--packet-log-seeds 11 12 13 14 15] [--packet-log-format csv.gz] [--packet-log-dir results/packet_logs]
 """
 
 from __future__ import annotations
@@ -50,6 +54,11 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
 
     cfg = load_config(task["config"], overrides=task["overrides"])
     result = run_simulation(cfg, task["method"], task["seed"])
+    if task.get("packet_log"):
+        from nfmtar.metrics import write_packet_log
+
+        fmt = "parquet" if task["packet_log"]["format"] == "parquet" else "csv"
+        write_packet_log(result, Path(task["packet_log"]["dir"]) / task["run_id"], fmt)
     row = runs_row(result, task["experiment"])
     row["run_id"] = task["run_id"]
     row["variant"] = ";".join(f"{k}={v}" for k, v in task["variant"].items())
@@ -78,6 +87,7 @@ def build_tasks(args: argparse.Namespace) -> list[dict[str, Any]]:
         fixed["simulation.duration_s"] = args.duration
     relay_mode = args.relay_mode or base_cfg.router.relay_mode
     fixed["router.relay_mode"] = relay_mode
+    log_seeds = set(args.packet_log_seeds or [])
     tasks = []
     for variant in parse_grid(args.grid):
         for method, load, seed in itertools.product(args.methods, args.loads, seeds):
@@ -86,6 +96,8 @@ def build_tasks(args: argparse.Namespace) -> list[dict[str, Any]]:
                 "config": args.config, "experiment": args.experiment, "method": method, "seed": int(seed),
                 "overrides": overrides, "variant": variant,
                 "run_id": task_run_id(args.experiment, method, int(seed), float(load), relay_mode, variant),
+                "packet_log": ({"dir": args.packet_log_dir, "format": args.packet_log_format}
+                               if int(seed) in log_seeds else None),
             })
     return tasks
 
@@ -105,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--out", default=None, help="cikti CSV (varsayilan: config run.runs_table)")
     parser.add_argument("--dry-run", action="store_true", help="gorevleri listele, kosma")
+    parser.add_argument("--packet-log-seeds", nargs="*", type=int, default=None,
+                        help="paket logu yazilacak seed'ler (varsayilan: hicbiri)")
+    parser.add_argument("--packet-log-format", choices=["csv.gz", "parquet"], default="csv.gz")
+    parser.add_argument("--packet-log-dir", default=str(PROJECT_ROOT / "results" / "packet_logs"))
     args = parser.parse_args(argv)
 
     out = Path(args.out) if args.out else PROJECT_ROOT / load_config(args.config).run.runs_table

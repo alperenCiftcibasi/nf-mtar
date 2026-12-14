@@ -35,3 +35,9 @@ Thumbs.db
 # ---- Gizli bilgi: token/parola repoya girmemeli (CLAUDE.md §1) ----
 .env
 *.secret
+
+# ---- E1 paket logları (seed 11–15, ~250 MB; yeniden üretim: README "E1") ----
+results/packet_logs/
+
+# ---- Yarıda kalan deneylerin ara kayıtları (bitince silinir) ----
+results/**/*.partial.csv
