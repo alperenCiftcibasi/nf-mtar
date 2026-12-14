@@ -53,6 +53,11 @@ Uygulanan kararlar:
 - §5.10a zaman: üretim duration_s'de durur (iz [0, duration) aralığındadır), drain_s boyunca yoldaki paketler
   tamamlanır, kalanlar in_flight_at_end. Isınma ayrımı metrics.py'de (paket oluşturma zamanı >= warm_up_s);
   kanalın sınıf bazlı airtime'ı ısınma sonunda ayrıca kaydedilir ki ısınma sonrası pay hesaplanabilsin.
+- §5.19 E8 ağ ömrü (`stop_at_hnd`): ⌈N/2⌉. sensör öldüğü anda (HND; metrics.network_metrics ile aynı tanım) üretim
+  durur: duration_s o ana eşitlenir, izdeki sonraki paketler hiç oluşmaz ve sonuçtan çıkarılır (korunum ve PDR
+  yalnızca durmadan önce oluşan paketler üzerinden), drain_s sonra koşu biter. HND üst sınırdan (iz süresi) önce
+  gelmezse koşu normal biter (stopped_at_s None). `energy_sample_s`: her K s'de bütün sensörlerin kalan enerjisi
+  (kök enerji eğrileri, §5.13 sıcak nokta analizi); `initial_roots` ilk root'ları, root_changes sonrakileri verir.
 - §5.6 ortak rastgele sayılar: trafik izi yöntemden bağımsızdır ve aynen verilir. MAC rastgeleliği (geri çekilme,
   PRR çekilişi) düğüm başına ayrı akıştır: `SeedSequence([seed, MAC_STREAM]).spawn(N)`; böylece bir düğümün
   çekilişleri diğer düğümlerin olay sırasına bağlı değildir ve izin SeedSequence(seed) akışıyla çakışmaz.
@@ -308,6 +313,10 @@ class SimulationResult:
                                                    # energy_tx_J / energy_rx_J sayaçlarına girmemiştir; drain ile beklenen 0)
     ttl_drops: int
     wall_clock_s: float
+    # E8 (§5.19): HND'de durdurma ve kök enerji eğrileri; diğer koşularda boş
+    stopped_at_s: float | None = None              # HND'de üretimin durduğu an (duration_s buna eşitlenir); yoksa None
+    initial_roots: dict[str, int | None] = field(default_factory=dict)   # topoloji -> ilk root
+    energy_samples: list[tuple[float, dict[int, float]]] = field(default_factory=list)   # (t, sensör -> kalan J)
 
     def airtime_after_warm_up_s(self) -> dict[str, float]:
         """Sınıf bazında ısınma sonrası airtime (s) (§5.13 airtime payı)."""
@@ -394,6 +403,11 @@ class Simulation:
             self.traffic_check_s = float(cfg.controller["triggers"]["traffic"]["check_interval_s"])
         self.kill_roots_at_s: float | None = None   # E5 kök arıza enjeksiyonu (§5.19); run_simulation ayarlar
         self.root_failures: list[tuple[float, str, int]] = []
+        self.stop_after_deaths: int | None = None   # E8 (§5.19): bu kadar ölümde üretim durur (HND = ⌈N/2⌉)
+        self.stopped_at_s: float | None = None
+        self.energy_sample_s: float | None = None   # E8 kök enerji eğrileri: örnekleme aralığı
+        self.energy_samples: list[tuple[float, dict[int, float]]] = []
+        self.initial_roots: dict[str, int | None] = {}
         self.snapshot_interval_s: float | None = None   # §5.16 eğitim verisi: her K saniyede ağ durumu kaydı
         self.snapshot_hook: Callable[["Simulation"], bool | None] | None = None   # False döndürürse koşu durur
         self.seed = trace.seed
@@ -458,6 +472,9 @@ class Simulation:
         for t in TOPOLOGY_ORDER:                                   # başlangıç yolları ve π11 periyotları
             self._update_routes(t, reason="initial")
             self._push(self._route_period_s(t), EV_ROUTE_UPDATE, "route", t)
+        self.initial_roots = {t.value: self.routes[t].root for t in TOPOLOGY_ORDER}
+        if self.energy_sample_s:
+            self._push(0.0, EV_CONTROL, "energy_sample")
         if self.packets:
             self._push(self.packets[0].packet.created_s, EV_ARRIVAL, "trace", 0)
         self._push(self.warm_up_s, EV_CONTROL, "warm_up_end")
@@ -480,7 +497,8 @@ class Simulation:
             elif kind == "service":
                 self._on_service(payload)
             elif kind == "trace":
-                self._on_trace_arrival(payload)
+                if self.packets[payload].packet.created_s < self.duration_s:   # E8: HND'den sonra üretim yok
+                    self._on_trace_arrival(payload)
             elif kind == "relay":
                 ps, v = payload
                 self._enqueue(ps, v)
@@ -502,16 +520,25 @@ class Simulation:
                     self._push(self.now + self.snapshot_interval_s, EV_CONTROL, "snapshot")
             elif kind == "kill_roots":
                 self._kill_roots()
+            elif kind == "energy_sample":
+                self.energy_samples.append((self.now, {v: self.net.nodes[v].energy_J for v in self.net.sensor_ids}))
+                if self.now + self.energy_sample_s <= self.duration_s:
+                    self._push(self.now + self.energy_sample_s, EV_CONTROL, "energy_sample")
             elif kind == "end":
                 break
             else:  # pragma: no cover
                 raise RuntimeError(f"bilinmeyen olay {kind!r}")
         self._finalize()
         self._finished = True
+        if self.energy_sample_s and (not self.energy_samples or self.energy_samples[-1][0] < self.now):
+            self.energy_samples.append((self.now, {v: self.net.nodes[v].energy_J for v in self.net.sensor_ids}))
+        packets = self.packets
+        if self.stopped_at_s is not None:                          # E8: durmadan sonra oluşacak paketler hiç oluşmadı
+            packets = [ps for ps in self.packets if ps.packet.created_s < self.duration_s]
         return SimulationResult(
             cfg=self.cfg, method=self.method, seed=self.seed, relay_mode=self.relay_mode, vsdn_policy=self.vsdn_policy,
             duration_s=self.duration_s, warm_up_s=self.warm_up_s, drain_s=self.drain_s, pn=self.pn, trace=self.trace,
-            packets=self.packets, class_topology=self.class_topology, deaths=list(self.deaths),
+            packets=packets, class_topology=self.class_topology, deaths=list(self.deaths),
             root_changes=list(self.root_changes),
             traffic_triggers=list(self.traffic_monitor.events) if self.traffic_monitor is not None else [], roots={t: rs.root for t, rs in self.routes.items()},
             route_update_ms={t: list(v) for t, v in self.route_update_ms.items()},
@@ -519,6 +546,8 @@ class Simulation:
             energy_warm_up_J=dict(self.energy_warm_up_J),
             energy_tx_J=self.energy_tx_J, energy_rx_J=self.energy_rx_J, energy_rx_edge_J=self.energy_rx_edge_J,
             n_hops_completed=self.n_hops_completed, hops_active_at_end=len(self.active), ttl_drops=self.ttl_drops, wall_clock_s=time.perf_counter() - t_wall,
+            stopped_at_s=self.stopped_at_s, initial_roots=dict(self.initial_roots),
+            energy_samples=list(self.energy_samples),
         )
 
     def _route_period_s(self, topology: Topology) -> float:
@@ -680,6 +709,12 @@ class Simulation:
         for ps in self.queues[u].drain():
             self._drop(ps, DROP_NODE_DEAD, u)
         log.info("t=%.3f: düğüm %d (%s) öldü; %d. ölüm (§5.10a)", self.now, u, node.topology, len(self.deaths))
+        if (self.stop_after_deaths is not None and self.stopped_at_s is None
+                and len(self.deaths) >= self.stop_after_deaths and self.now < self.duration_s):
+            self.stopped_at_s = self.now                           # E8 (§5.19): HND -> üretim durur, drain sonra son
+            self.duration_s = self.now
+            self.end_s = self.now + self.drain_s
+            self._push(self.end_s, EV_CONTROL, "end")
         if getattr(self.root_policy, "defer_death_updates", False):
             return            # §5.19 E5: root sağlığı tetikleyicisi kapalı -> yollar sonraki tetikleyici turuna kadar eski
         for t in TOPOLOGY_ORDER:
@@ -737,6 +772,8 @@ def run_simulation(
     duration_s: float | None = None,
     root_policy: RootPolicy | None = None,
     kill_roots_at_s: float | None = None,
+    stop_at_hnd: bool = False,
+    energy_sample_s: float | None = None,
 ) -> SimulationResult:
     """Ağ (§5.1), bölümleme (§5.3), iz (§5.6) ve koşu: aynı (cfg, seed) için bütün yöntemler aynı ağı ve izi görür (§5.19).
 
@@ -747,4 +784,7 @@ def run_simulation(
     trace = build_traffic_trace(cfg, pn.net, seed, duration_s)
     sim = Simulation(cfg, pn, trace, method, relay_mode=relay_mode, root_policy=root_policy)
     sim.kill_roots_at_s = kill_roots_at_s
+    if stop_at_hnd:                                                # E8: metrics.network_metrics'teki HND ile aynı
+        sim.stop_after_deaths = math.ceil(len(pn.net.sensor_ids) / 2)
+    sim.energy_sample_s = energy_sample_s
     return sim.run()

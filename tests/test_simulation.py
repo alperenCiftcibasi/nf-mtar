@@ -249,6 +249,41 @@ def test_node_death_drops_queue_and_reselects_static_root():
     assert any(ps.packet.source == 0 for ps in res.packets if ps.status == DROP_NODE_DEAD)   # ölü kaynağın sonraki paketleri
 
 
+def test_stop_at_hnd_truncates_generation_and_records_energy():
+    """§5.19 E8: ⌈N/2⌉. ölümde (N = 4 -> 2. ölüm) üretim durur; duration_s o an, sonuçta yalnızca ondan önce oluşan
+    paketler, korunum geçerli, HND = durma anındaki ölüm; enerji örnekleri artmaz, ilk root'lar kayıtlı.
+    Bütün sensörler Edge-E'ye tek atlama: ölümler ağı bölmez (kopan kaynak enerji harcamayı bırakmaz)."""
+    c = load_config(overrides={**PRR_ONE, "run.warm_up_s": 0.0, "traffic.critical_episodes.enabled": False,
+                               "traffic.load_multiplier": 20.0})
+    sensors = [(10, 0, "critical"), (0, 10, "critical"), (-10, 0, "critical"), (0, -10, "critical")]
+    net, part = make_net(c, sensors, edge_pos={"E": (0, 0)}, energy_frac={0: 2e-5, 1: 4e-5})
+    trace = generate_trace(c, {i: "critical" for i in range(4)}, 1, 10.0)
+    sim = Simulation(c, pn_of(c, net, part), trace, "B1")
+    sim.stop_after_deaths = math.ceil(4 / 2)
+    sim.energy_sample_s = 0.5
+    res = sim.run()
+    assert len(res.deaths) == 2 and res.stopped_at_s is not None and 0 < res.stopped_at_s < 10.0
+    assert res.duration_s == res.stopped_at_s
+    assert math.isclose(network_metrics(res)["hnd_s"], sorted(t for t, _ in res.deaths)[1], abs_tol=1e-9)
+    assert len(res.packets) < len(trace.packets)
+    assert all(ps.packet.created_s < res.stopped_at_s for ps in res.packets)
+    assert all(ps.status == DELIVERED or ps.status in DROP_REASONS for ps in res.packets)
+    m = class_metrics(res, "critical")
+    assert m["generated"] == len(res.packets) == m["delivered"] + m["drop_total"]
+    assert res.initial_roots["E"] in range(4)
+    times = [t for t, _ in res.energy_samples]
+    assert times[0] == 0.0 and times == sorted(times) and times[-1] <= res.stopped_at_s + res.drain_s
+    for v in range(4):
+        e = [s[v] for _, s in res.energy_samples]
+        assert all(b <= a + 1e-15 for a, b in zip(e, e[1:]))
+    # durma koşulu gerçekleşmezse koşu normal biter (stopped_at_s None, bütün iz)
+    net2, part2 = make_net(c, sensors, edge_pos={"E": (0, 0)})
+    sim2 = Simulation(c, pn_of(c, net2, part2), trace, "B1")
+    sim2.stop_after_deaths = 2
+    res2 = sim2.run()
+    assert res2.stopped_at_s is None and len(res2.packets) == len(trace.packets) and not res2.energy_samples
+
+
 def test_static_root_policy_keeps_current_candidate(cfg):
     """§5.12: mevcut root aday kaldığı sürece korunur; aday değilse static_root kuralı."""
     from nfmtar.router import Router, static_root
