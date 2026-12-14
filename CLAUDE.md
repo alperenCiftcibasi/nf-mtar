@@ -4,7 +4,7 @@ Bu dosya, projenin bağlamını ve alınmış bütün tasarım kararlarını iç
 Kod yazarken bu kararlara uy; bir karardan sapman gerekirse önce sor.
 "BEKLEMEDE" işaretli bölümler henüz netleşmedi; o kısımları uydurma, sor.
 
-Son güncelleme: 14 Aralık 2026 (kayıp terim analizi, §5.24)
+Son güncelleme: 14 Aralık 2026 akşam (resmi ağ sonuçları, §5.25)
 
 ---
 
@@ -689,6 +689,37 @@ terimlerinin merkezleri tanım aralığının uçlarına sabitlenir (ilk terim c
 Beklenen: kayıp terim 0'a iner; bedeli pişmanlıkta ölçülür. NF-MTAR ana modeli DEĞİŞMEZ (anchored+cov, önceden
 sabit); yeni koşul K1 ablasyonudur. Raporda ifade: "kapsama ve sıra korunuyor; terim kaybı ayrı bir kısıt
 gerektiriyor; uç-merkez kısıtıyla bedeli şu kadar".
+
+### 5.25 Resmi ağ sonuçları (E1, E3, E5, K3) ve K1-bounds; kararlar (14 Aralık)
+**E1 (seed 11–40, n = 30):** eğitilmiş NF-MTAR her yükte Φ ve kritik PDR'de B3 ve B2'nin anlamlı biçimde gerisinde
+(Φ farkı NF-MTAR − B3: +0,14 / +0,22 / +0,32; d_z ≈ 1). B1'i yük 0,25 ve 0,5'te PDR'de geçiyor. B3 ≈ B2 (yük 0,25
+Φ 0,362 / 0,336). Makalenin "öğrenme ağı iyileştirir" iddiası tekrarlanmıyor.
+**Teşhis:** ε = 0,2 ile root değişimi koşu başına ≤ 0,1 → dinamik yöntemler pratikte ilk seçtikleri root'ta kalıyor
+(20 J'de tükenme yok, root döndürmenin gerekçesi yok); fark ilk root seçiminden. Yük 0,5'te edge router'a en yakın
+düğümü seçme oranı E/L/R: B3 %63/83/27, NF-MTAR %33/57/10. Kâhin root → edge yolunu içermiyor (§5.16) → eğitilen
+model edge'den uzak, toplama açısından merkezi düğümleri seçiyor. K3: x1 çıkarılınca çevrimdışı pişmanlık
+0,19 → 0,50 ama ağ Φ'si iyileşiyor (−0,21). **Bulgu: kâhine göre ölçülen çevrimdışı pişmanlık ağ Φ'sini öngörmüyor;
+öğrenme hedefi ağ amacıyla hizalı değilse öğrenme zarar veriyor** (makalenin tanımsız y_desired'ı ile doğrudan ilgili).
+Kâhin düzeltmesi (root → edge yolunu ekleyen kâhin v2) bu projede YAPILMAZ; gelecek çalışma olarak raporlanır.
+**E3:** kritik sınıfta atlama başına eğim B2/B3/NF-MTAR ~10–14 ms/atlama (makale ~3,8; RPL ~19).
+**E5 (yük 0,5, n = 30):** root sağlığı tetikleyicisi ölü root'u ms içinde değiştiriyor; kapalıyken bir sonraki
+periyodik turda (E 1 s, L 5 s, R 30 s): pencere PDR farkı +0,033 / +0,148 / +0,363 (Holm p ≤ 1e-5). Bu bekleme en
+kötü durum (arıza periyot sınırında); rastgele arıza anında beklenen bekleme π11/2 — raporda belirtilir.
+**K1-bounds:** uç merkez kısıtı kayıp terimi 3 → 0'a indiriyor, seçilen λ'da pişmanlık bedeli +0,002; ama kayma
+başka biçimde sürüyor: x3 VeryLow/Low sivrilip ızgaranın %0,2'sinde baskın, Medium %63'ünde; komşu kesişim 0,997;
+yakın-en-iyi 0,163 → 0,113. cov ve bounds modellerinde x4 Low terimi ızgaranın ~%92'sinde baskın (anlam kayması).
+**Kararlar:**
+- Üyelik fonksiyonlarına yeni yerel kısıt (en küçük genişlik, ayırt edilebilirlik sınırı) EKLENMEZ: her yerel kısıt
+  modelin serbestliğini başka bir yoldan kullanmasıyla sonuçlanıyor (kayıp terim → sivrilme → anlam kayması).
+  Bu örüntünün kendisi K1 bulgusu olarak raporlanır.
+- 7. yorumlanabilirlik ölçütü: **baskınlık uyumu** = her terimin [0,1] ızgarasındaki baskınlık bölgesi ile uzman
+  baskınlık bölgesinin IoU'su, terimler üzerinden ortalama (uzman = 1). Kayıp terimi (IoU 0), sivrilmeyi ve anlam
+  kaymasını (x4 Low) tek ölçütte yakalar. Bütün E9 koşulları için çevrimdışı hesaplanır.
+- Yeni E9 koşulu: **consequent-only** — c ve σ uzman değerlerinde sabit, yalnızca y_k öğrenilir (anchored L2,
+  λ ∈ {1e-3, 1e-2, 1e-1}, 3 tekrar, aynı veri ve seçim kuralı). Üyelik fonksiyonları tanım gereği uzmanla aynı
+  (bütün MF ölçütleri uzman değerinde); yalnızca monotonluk ihlali ve performans ölçülür. Soru: öğrenme kazancının ne
+  kadarı sonuçlardan, ne kadarı üyelik fonksiyonlarından geliyor? NF-MTAR ana modeli DEĞİŞMEZ.
+- Sıradaki deneyler: E8 öncelikli (root döndürmenin anlam kazandığı tek deney: 0,5 J, ölümler var), sonra E2, E4.
 
 ## 6. BEKLEMEDE
 
