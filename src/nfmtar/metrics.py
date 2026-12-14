@@ -272,19 +272,23 @@ def packet_log_frame(result: SimulationResult) -> pd.DataFrame:
 
 
 def write_packet_log(result: SimulationResult, stem: str | Path, fmt: str = "parquet") -> Path:
-    """Paket logunu yazar: parquet (pyarrow varsa) ya da csv.gz; dönen yol gerçek dosyadır."""
+    """Paket logunu yazar: parquet (pyarrow varsa) ya da csv.gz; dönen yol gerçek dosyadır.
+
+    Uzantı adın SONUNA eklenir (with_suffix değil): run_id'ler nokta içerir (ör. "...-l0.25-strict"); with_suffix
+    ".25-strict"i uzantı sanıp keser ve 0,25 ile 0,5 yüklerinin logları aynı dosyaya düşer.
+    """
     stem = Path(stem)
     stem.parent.mkdir(parents=True, exist_ok=True)
     df = packet_log_frame(result)
     if fmt == "parquet":
         try:
             import pyarrow  # noqa: F401
-            out = stem.with_suffix(".parquet")
+            out = stem.with_name(stem.name + ".parquet")
             df.to_parquet(out, index=False)
             return out
         except ImportError:
             pass
-    out = stem.with_suffix(".csv.gz")
+    out = stem.with_name(stem.name + ".csv.gz")
     df.to_csv(out, index=False, compression="gzip")
     return out
 

@@ -306,6 +306,10 @@ def test_runs_csv_append_and_packet_log(short_b1, tmp_path):
     assert out.suffix in (".parquet", ".gz") and out.exists()
     back = pd.read_parquet(out) if out.suffix == ".parquet" else pd.read_csv(out)
     assert len(back) == len(frame)
+    # run_id'ler nokta içerir: uzantı adın sonuna eklenir, 0,25 ve 0,5 yüklerinin logları ayrı dosyalara düşer
+    a = write_packet_log(short_b1, tmp_path / "E1-B1-s11-l0.25-strict", "csv")
+    b = write_packet_log(short_b1, tmp_path / "E1-B1-s11-l0.5-strict", "csv")
+    assert a.name == "E1-B1-s11-l0.25-strict.csv.gz" and b.name == "E1-B1-s11-l0.5-strict.csv.gz"
 
 
 # ----------------------------------------------------------------------------- Φ (§5.13)
