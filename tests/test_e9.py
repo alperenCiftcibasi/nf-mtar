@@ -118,6 +118,33 @@ def test_lost_terms_expert_zero_and_pushed_out_center(spec):
     assert lost_term_indices(worse) == [[4], [], [0], [], []]
 
 
+def test_dominance_agreement_expert_one_and_lost_term_below_one(spec):
+    """§5.25 baskınlık uyumu (terim IoU ortalaması): uzmanda bütün girdilerde ve toplamda 1. x3 VeryLow kaybolunca
+    (merkez −0,4, Low genişliyor) o terimin IoU'su 0 olur, Low'unki de bölgesi genişlediği için < 1; x3 ve toplam < 1,
+    diğer girdiler 1'de kalır. Sivrilen (σ çok küçük, merkez yerinde) terim kayıp sayılmaz ama uyum yine < 1."""
+    from nfmtar.engine.interpretability import dominance_agreement, dominance_iou
+
+    p0 = FuzzyParams.expert(spec)
+    r0 = interpretability_report(spec, p0)
+    assert r0["dominance_agreement"] == 1.0
+    assert all(r0[f"dominance_agreement_x{i}"] == 1.0 for i in range(1, 6))
+    bad = p0.copy()
+    bad.centers[2][0] = -0.4
+    bad.sigmas[2][1] = 0.35
+    r1 = interpretability_report(spec, bad)
+    assert r1["lost_terms_x3"] == 1
+    iou = dominance_iou(bad, p0)[2]
+    assert iou[0] == 0.0 and 0.0 < iou[1] < 1.0
+    assert r1["dominance_agreement_x3"] < 1.0 and r1["dominance_agreement"] < 1.0
+    assert all(r1[f"dominance_agreement_x{i}"] == 1.0 for i in (1, 2, 4, 5))
+    assert r1["dominance_agreement"] == pytest.approx(np.concatenate(dominance_iou(bad, p0)).mean())
+    spike = p0.copy()
+    spike.sigmas[2][0] = 0.01                            # x3 VeryLow sivri: yalnızca x ≈ 0'da baskın
+    r2 = dominance_agreement(spike, p0)
+    assert interpretability_report(spec, spike)["lost_terms"] == 0
+    assert r2["dominance_agreement_x3"] < 1.0
+
+
 def test_expert_dominance_intervals_match_expert_argmax(spec):
     """§5.23 döküm: uzman terimi j'nin baskın aralığı komşu merkezlerin orta noktaları arası ([0,1]'e kırpılmış);
     uzman parametrelerinde ızgaradaki her noktanın baskın terimi, o noktayı içeren aralığın terimidir."""

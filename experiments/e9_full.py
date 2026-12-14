@@ -24,8 +24,9 @@ K1 ana ölçümü: anchored+cov − anchored farkı (pişmanlık ve kapsama), se
 - results/figures/e9_terms_<girdi>.png uzman vs seçilen modların terim şekilleri (girdi başına)
 - results/models/e9_full/<mod>_<λ>_r<tekrar>.json, results/models/nfmtar_main.json
 
-Kayıp terim sayısı (§5.23, 6. yorumlanabilirlik ölçütü) sonradan eklendi: --from-csv, reps tablosunda yoksa onu
-kayıtlı model dosyalarından (results/models/e9_full/*.json; B3 = uzman) çevrimdışı hesaplar, yeniden eğitim yapmaz.
+Kayıp terim sayısı (§5.23, 6. yorumlanabilirlik ölçütü) ve baskınlık uyumu (§5.25, 7. ölçüt: terim baskınlık
+bölgesinin uzmanınkiyle IoU'su, ortalama) sonradan eklendi: --from-csv, reps tablosunda yoksa bunları kayıtlı model
+dosyalarından (results/models/e9_full/*.json; B3 = uzman) çevrimdışı hesaplar, yeniden eğitim yapmaz.
 
 anchored+cov+bounds (§5.24, K1 ablasyonu): anchored+cov + uç terim merkezleri 0 ve 1'e sabit, iç merkezler sıralı
 (trainer). Ağ deneylerinden sonra yalnızca bu mod eğitilir (--modes anchored+cov+bounds --append): yeni satırlar
@@ -118,26 +119,31 @@ def run_one(task: tuple) -> dict:
 PRIMARY = ["test_regret", "test_spearman"]
 SECONDARY = ["test_near_best", "test_top1", "test_mse"]
 LOST = ["lost_terms", "lost_terms_x1", "lost_terms_x2", "lost_terms_x3", "lost_terms_x4", "lost_terms_x5"]
-INTERP = ["coverage_min", *LOST, "order_violations", "monotonicity_violation", "distinguishability_max", "dev_c",
+DOM = ["dominance_agreement", "dominance_agreement_x1", "dominance_agreement_x2", "dominance_agreement_x3",
+       "dominance_agreement_x4", "dominance_agreement_x5"]
+OFFLINE = [*LOST, *DOM]                       # sonradan eklenen, kayıtlı modellerden hesaplanabilen ölçütler
+INTERP = ["coverage_min", *OFFLINE, "order_violations", "monotonicity_violation", "distinguishability_max", "dev_c",
           "dev_sigma", "dev_y"]
 
 
-def add_lost_terms(raw: pd.DataFrame) -> pd.DataFrame:
-    """§5.23: kayıp terim sütunlarını kayıtlı modellerden hesapla (B3 = uzman); yeniden eğitim yok."""
+def add_offline_metrics(raw: pd.DataFrame) -> pd.DataFrame:
+    """§5.23 kayıp terim ve §5.25 baskınlık uyumu sütunlarını kayıtlı modellerden hesapla (B3 = uzman); yeniden eğitim
+    yok. Sütunlar coverage_min'in hemen arkasına (OFFLINE sırasıyla) yazılır; varsa yeniden hesaplanır."""
     from nfmtar.config import load_config
     from nfmtar.engine.fuzzy import FuzzyParams, FuzzySpec
-    from nfmtar.engine.interpretability import lost_terms
+    from nfmtar.engine.interpretability import dominance_agreement, lost_terms
 
     spec = FuzzySpec.from_config(load_config())
+    expert = FuzzyParams.expert(spec)
     rows = []
     for _, r in raw.iterrows():
         model = r["model"] if isinstance(r["model"], str) else ""
-        p = FuzzyParams.load_json(PROJECT_ROOT / model) if model else FuzzyParams.expert(spec)
-        rows.append(lost_terms(p))
-    out = raw.drop(columns=[c for c in LOST if c in raw.columns])
-    lost = pd.DataFrame(rows, index=raw.index)[LOST]
+        p = FuzzyParams.load_json(PROJECT_ROOT / model) if model else expert
+        rows.append({**lost_terms(p), **dominance_agreement(p, expert)})
+    out = raw.drop(columns=[c for c in OFFLINE if c in raw.columns])
+    extra = pd.DataFrame(rows, index=raw.index)[OFFLINE]
     at = list(out.columns).index("coverage_min") + 1
-    return pd.concat([out.iloc[:, :at], lost, out.iloc[:, at:]], axis=1)
+    return pd.concat([out.iloc[:, :at], extra, out.iloc[:, at:]], axis=1)
 
 
 def aggregate(raw: pd.DataFrame) -> pd.DataFrame:
@@ -165,7 +171,7 @@ def select(grid: pd.DataFrame) -> pd.DataFrame:
 
 
 K1_METRICS = ["test_regret", "val_regret", "test_spearman", "test_near_best", "coverage_min", "lost_terms",
-              "monotonicity_violation"]
+              "dominance_agreement", "monotonicity_violation"]
 
 
 def k1_comparison(raw: pd.DataFrame, sel: pd.DataFrame, mode_a: str = "anchored+cov",
@@ -273,8 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     TABLES.mkdir(parents=True, exist_ok=True)
     if args.from_csv:
         raw = pd.read_csv(TABLES / "e9_full_reps.csv")
-        if "lost_terms" not in raw.columns:                          # §5.23: sonradan eklenen ölçüt
-            raw = add_lost_terms(raw)
+        if any(c not in raw.columns for c in OFFLINE):               # §5.23, §5.25: sonradan eklenen ölçütler
+            raw = add_offline_metrics(raw)
             raw.to_csv(TABLES / "e9_full_reps.csv", index=False, float_format="%.5f")
     else:
         common = (args.epochs, args.patience, args.batch, args.max_train_rows, args.data)
@@ -287,8 +293,8 @@ def main(argv: list[str] | None = None) -> int:
             raw = pd.DataFrame(list(pool.map(run_one, tasks)))
         if args.append:
             old = pd.read_csv(TABLES / "e9_full_reps.csv")
-            if "lost_terms" not in old.columns:
-                old = add_lost_terms(old)
+            if any(c not in old.columns for c in OFFLINE):
+                old = add_offline_metrics(old)
             raw = pd.concat([old[~old["condition"].isin(modes)], raw[old.columns]], ignore_index=True)
         order = {m: i for i, m in enumerate(("B3", *MODES))}
         raw = raw.sort_values(["condition", "lambda", "rep"],

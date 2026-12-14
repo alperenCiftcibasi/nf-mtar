@@ -14,6 +14,12 @@ Bir FuzzyParams için (uzman parametreleri θ0 ile karşılaştırarak):
   Eşitlikte (aynı noktada iki terim aynı üyelik) argmax ilk terimi seçer; uzman parametrelerinde ızgara kesişim
   noktalarına denk gelmediği için bu durum oluşmaz. Terim bazında döküm için lost_term_indices ve
   expert_dominance_interval (uzmanda terimin baskın olduğu aralık; experiments/analysis/e9_lost_terms.py).
+- dominance_agreement (§5.25, 7. ölçüt, "baskınlık uyumu"): her terim için [0,1] ızgarasında terimin baskın olduğu
+  noktalar (argmax_j μ_j(x) = j) ile uzman parametrelerinde baskın olduğu noktaların kesişim/birleşim oranı (IoU);
+  girdi başına o girdinin terimleri üzerinden ortalama (dominance_agreement_x1 … x5), toplam bütün terimler (20)
+  üzerinden ortalama. Uzmanda 1. Kayıp terimde IoU 0; sivrilen terimde (bölgesi küçülen) ve bölgesi kayan / genişleyen
+  terimde (ör. x4 Low ızgaranın %92'sinde baskın) 1'in altında. Tek ölçütte kayıp, sivrilme ve anlam kaymasını
+  yakalar; sıralama ve kapsama bunları görmez.
 """
 
 from __future__ import annotations
@@ -96,13 +102,35 @@ def lost_terms(p: FuzzyParams) -> dict[str, int]:
     return out
 
 
+def dominance_iou(p: FuzzyParams, p0: FuzzyParams) -> list[np.ndarray]:
+    """§5.25: girdi başına, her terimin ızgaradaki baskınlık bölgesinin p0'dakiyle IoU'su, (n_terms,)."""
+    out = []
+    for w, w0, c in zip(dominant_terms(p), dominant_terms(p0), p0.centers):
+        iou = np.empty(len(c))
+        for j in range(len(c)):
+            a, b = w == j, w0 == j
+            union = int(np.sum(a | b))
+            iou[j] = np.sum(a & b) / union if union else 1.0      # iki modelde de baskın değilse uyumlu say
+        out.append(iou)
+    return out
+
+
+def dominance_agreement(p: FuzzyParams, p0: FuzzyParams) -> dict[str, float]:
+    """§5.25 baskınlık uyumu: girdi başına terim IoU ortalaması ve bütün terimler üzerinden ortalama (p0 = uzman -> 1)."""
+    ious = dominance_iou(p, p0)
+    out = {f"dominance_agreement_{name}": float(v.mean()) for name, v in zip(FEATURE_NAMES, ious)}
+    return {"dominance_agreement": float(np.concatenate(ious).mean()), **out}
+
+
 def interpretability_report(spec: FuzzySpec, p: FuzzyParams) -> dict[str, float]:
-    """§5.20 beş ölçüt (sapma üç bileşenli) ve §5.23 kayıp terim sayısı (girdi başına ve toplam)."""
+    """§5.20 beş ölçüt (sapma üç bileşenli), §5.23 kayıp terim sayısı ve §5.25 baskınlık uyumu (girdi başına ve toplam)."""
+    expert = FuzzyParams.expert(spec)
     return {
         "order_violations": order_violations(p),
         "coverage_min": coverage_min(p),
         "distinguishability_max": distinguishability_max(p),
         "monotonicity_violation": monotonicity_violation(spec, p),
-        **deviation(p, FuzzyParams.expert(spec)),
+        **deviation(p, expert),
         **lost_terms(p),
+        **dominance_agreement(p, expert),
     }
