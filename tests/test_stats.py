@@ -274,3 +274,26 @@ def test_build_comparison_on_synthetic_runs():
     # E2/E4/paket logu yok: makale sütunu dolu, bizim sütunumuz boş
     sc = table[table["metric"] == "scalability_latency_ms"]
     assert sc["paper_nfmtar"].notna().all() and sc["ours_nfmtar"].isna().all()
+
+
+def test_e3_hop_slopes_recover_known_slope():
+    """E3 (§5.19): gecikme = 4 + 5·atlama (+ gürültü) olan sentetik paketlerde havuzlanmış ve seed başına eğim ≈ 5
+    ms/atlama; teslim edilmeyen ve ısınma öncesi paketler dışarıda; 'all' satırı sınıfları birleştirir."""
+    e3 = _load("e3_hops")
+    rng = np.random.default_rng(0)
+    rows = []
+    for seed in (11, 12, 13):
+        for cls in ("critical", "regular", "noncritical"):
+            hops = rng.integers(1, 8, 400)
+            rows.append(pd.DataFrame({
+                "method": "NF-MTAR", "seed": seed, "load_multiplier": 0.5, "traffic_class": cls, "hops": hops,
+                "latency_ms": 4.0 + 5.0 * hops + rng.normal(0, 0.5, 400), "delivered": True, "after_warm_up": True}))
+    junk = rows[0].head(50).assign(latency_ms=1e6)
+    pk = pd.concat([*rows, junk.assign(delivered=False), junk.assign(after_warm_up=False)], ignore_index=True)
+    by_hops, slopes = e3.hop_tables(pk)
+    assert set(slopes["traffic_class"]) == {"critical", "regular", "noncritical", "all"}
+    assert np.allclose(slopes["slope_pooled_ms_per_hop"], 5.0, atol=0.05)
+    assert np.allclose(slopes["slope_seed_mean"], 5.0, atol=0.1) and (slopes["n_seeds"] == 3).all()
+    assert (slopes["slope_seed_ci_lo"] <= slopes["slope_seed_mean"]).all()
+    assert slopes.loc[slopes["traffic_class"] == "all", "n_packets"].item() == 3600
+    assert by_hops["lat_mean_ms"].max() < 100

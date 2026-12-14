@@ -2,11 +2,12 @@
 results/figures/.
 
 Sırayla:
-1. İstatistik (stats.py): runs.csv'deki her deney için results/tables/<deney>_stats.csv (tutarlılık kontrolüyle).
+1. İstatistik (stats.py): runs.csv'deki her deney için results/tables/<deney>_stats.csv (tutarlılık kontrolüyle);
+   E1 varsa e1_tables.py: e1_summary.csv ve e1_nfmtar_comparison.csv (NF-MTAR − B3/B2/B1/B1-plain).
 2. Grafikler (plots.py), verisi olanlar:
    - E1 (runs.csv): e1_throughput_by_class, e1_latency_by_class (makale değerleri kesik çizgi),
-     e1_latency_percentiles_l<yük>; E1 paket logları varsa e1_latency_cdf_l<yük> ve E3: e3_latency_vs_hops +
-     results/tables/e3_hop_slopes.csv.
+     e1_latency_percentiles_l<yük>; E1 paket logları varsa e1_latency_cdf_l<yük> ve E3 (e3_hops.py):
+     e3_latency_vs_hops + results/tables/e3_hop_slopes.csv (yük × yöntem × sınıf eğimleri) ve e3_latency_by_hops.csv.
    - E2: e2_scalability; E4: e4_packet_size; E8: e8_lifetime.
    - Henüz üreticisi olmayan kaynaklar (dosya varsa çizilir; sütunlar plots.py docstring'lerinde):
      results/tables/e8_root_energy.csv -> e8_root_energy, results/tables/e5_timeline.csv -> e5_root_failure,
@@ -51,6 +52,8 @@ def _load(name: str):
 st = _load("stats")
 pl = _load("plots")
 pc = _load("paper_comparison")
+e3 = _load("e3_hops")
+e1t = _load("e1_tables")
 
 
 def deadlines_from_config(config_path: Path) -> dict[str, float]:
@@ -103,6 +106,13 @@ def run_all(runs_path: Path, packet_dir: Path, tables: Path, figures: Path, refe
         if not stats_tables:
             R.warn("runs.csv'de istatistiği alınacak deney yok")
         R.step("stats", st.write_stats, stats_tables, tables)
+        if "E1" in stats_tables:
+            def _e1_tables():
+                out = [tables / "e1_summary.csv", tables / "e1_nfmtar_comparison.csv"]
+                e1t.summary(runs).to_csv(out[0], index=False, float_format="%.5f")
+                e1t.nfmtar_comparison(stats_tables["E1"]).to_csv(out[1], index=False, float_format="%.5g")
+                return out
+            R.step("e1_tables", _e1_tables)
 
     def exp(name: str) -> pd.DataFrame | None:
         if runs is None:
@@ -126,20 +136,22 @@ def run_all(runs_path: Path, packet_dir: Path, tables: Path, figures: Path, refe
         for load in sorted(e1["load_multiplier"].dropna().unique()):
             R.step(f"e1_latency_percentiles l{load:g}", pl.latency_percentiles, e1,
                    figures / f"e1_latency_percentiles_l{load:g}.png", load=load)
-    packets = pc.load_packet_logs(packet_dir, runs, "E1") if runs is not None else None
+    packets = pc.load_packet_logs(packet_dir, runs, "E1", columns=e3.COLUMNS) if runs is not None else None
     if packets is None:
         R.warn(f"E1 paket logu yok ({packet_dir}): e1_latency_cdf ve E3 atlandı")
     else:
         for load in sorted(packets["load_multiplier"].dropna().unique()):
             R.step(f"e1_latency_cdf l{load:g}", pl.latency_cdf, packets[packets["load_multiplier"] == load],
                    figures / f"e1_latency_cdf_l{load:g}.png", deadlines_ms=deadlines)
-        res = R.step("e3_latency_vs_hops", pl.latency_vs_hops, packets, figures / "e3_latency_vs_hops.png",
-                     paper=_paper_curve(ref, "latency_vs_hops_ms"))
+        res = R.step("e3_tables", e3.hop_tables, packets)
         if res is not None:
             tables.mkdir(parents=True, exist_ok=True)
-            res[1].to_csv(tables / "e3_hop_slopes.csv", index=False)
-            R.outputs.append(tables / "e3_hop_slopes.csv")
-            print(f"-> {tables / 'e3_hop_slopes.csv'}")
+            for name, df in zip(("e3_latency_by_hops.csv", "e3_hop_slopes.csv"), res):
+                df.to_csv(tables / name, index=False, float_format="%.4f")
+                R.outputs.append(tables / name)
+                print(f"-> {tables / name}")
+            R.step("e3_latency_vs_hops", e3.plot, res[0], figures / "e3_latency_vs_hops.png",
+                   _paper_curve(ref, "latency_vs_hops_ms"))
 
     e2 = exp("E2")
     if e2 is not None:

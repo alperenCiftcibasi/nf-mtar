@@ -217,8 +217,11 @@ def build_comparison(runs: pd.DataFrame | None, ref: Mapping[str, Any], packets:
     return pd.DataFrame(rows)
 
 
-def load_packet_logs(directory: str | Path, runs: pd.DataFrame | None, experiment: str = "E1") -> pd.DataFrame | None:
-    """results/packet_logs/<run_id>.parquet|.csv.gz -> tek tablo + method (runs.csv'deki run_id eşlemesinden)."""
+def load_packet_logs(directory: str | Path, runs: pd.DataFrame | None, experiment: str = "E1",
+                     columns: list[str] | None = None) -> pd.DataFrame | None:
+    """results/packet_logs/<run_id>.parquet|.csv.gz -> tek tablo + method (runs.csv'deki run_id eşlemesinden).
+
+    columns: yalnızca bu paket logu sütunlarını oku (bellek; 75 E1 logu bütün sütunlarla ~GB düzeyinde)."""
     directory = Path(directory)
     files = sorted([*directory.glob("*.parquet"), *directory.glob("*.csv.gz")]) if directory.exists() else []
     if not files or runs is None:
@@ -230,7 +233,7 @@ def load_packet_logs(directory: str | Path, runs: pd.DataFrame | None, experimen
         rid = f.name.removesuffix(".parquet").removesuffix(".csv.gz")
         if rid not in meta.index:
             continue
-        df = pd.read_parquet(f) if f.suffix == ".parquet" else pd.read_csv(f)
+        df = pd.read_parquet(f, columns=columns) if f.suffix == ".parquet" else pd.read_csv(f, usecols=columns)
         m = meta.loc[rid]
         parts.append(df.assign(run_id=rid, method=m["method"], seed=m["seed"], load_multiplier=m["load_multiplier"]))
     return pd.concat(parts, ignore_index=True) if parts else None
